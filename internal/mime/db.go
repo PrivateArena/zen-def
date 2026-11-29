@@ -193,6 +193,15 @@ var builtinSchemes = []Type{
 	SchemePrefix + "vscode",
 	SchemePrefix + "code",
 	SchemePrefix + "reserved",
+	// Plan §5.2 phase-3 extension: tel/sms/call/geo are the dialer/map
+	// handlers real entries declare, and trash is F29's witness —
+	// x-scheme-handler/trash is a key of this box's real mimeapps.list that
+	// shared-mime-info has never heard of, so it needs a row and a label.
+	SchemePrefix + "tel",
+	SchemePrefix + "sms",
+	SchemePrefix + "call",
+	SchemePrefix + "geo",
+	SchemePrefix + "trash",
 }
 
 // schemeNicknames overrides the mechanical "<scheme> link" label: mailto is an
@@ -328,7 +337,7 @@ func loadDirs(dirs []string, x Extra) (*DB, Report) {
 // a syntactically valid but unknown type always gets its row (plan §5.2 "never
 // validate a type away").
 func (d *DB) add(t Type, src entrySource) bool {
-	n := Normalize(t)
+	n, display := seedName(t)
 	if !validType(n) {
 		return false
 	}
@@ -336,8 +345,22 @@ func (d *DB) add(t Type, src entrySource) bool {
 		e.src |= src
 		return true
 	}
-	d.entries[n] = &entry{display: Type(strings.TrimSpace(string(t))), src: src}
+	d.entries[n] = &entry{display: display, src: src}
 	return true
+}
+
+// seedName normalises a caller-supplied or file-supplied type name. Beyond
+// Normalize it drops the "MimeType=text/html;x-scheme-handler/http;" list
+// terminator: a trailing ';' is desktop-file syntax, not part of the type
+// (F3), and rejecting "text/html;" to its face is how a type gets validated
+// away. The display spelling loses the terminator too, so the row shows what
+// the user recognises without a stray semicolon.
+func seedName(t Type) (norm Type, display Type) {
+	s := strings.TrimSpace(string(t))
+	for strings.HasSuffix(s, ";") {
+		s = strings.TrimSpace(strings.TrimSuffix(s, ";"))
+	}
+	return Normalize(Type(s)), Type(s)
 }
 
 // finish derives the extension lists, the nicknames, the sorted universe and
