@@ -1,0 +1,6 @@
+# pins: x-zen/orphan is ONLY in [Default Applications] - it must stay listable and fixable (F23).
+[Added Associations]
+text/plain=org.kde.kwrite.desktop;
+
+[Default Applications]
+x-zen/orphan=org.kde.kate.desktop

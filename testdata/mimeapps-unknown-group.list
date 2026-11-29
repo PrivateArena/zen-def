@@ -1,0 +1,8 @@
+# pins: a key before any header, and an unknown group, are both kept verbatim
+# and never read as a default.
+text/plain=orphan.desktop
+[Default Applications]
+text/plain=org.kde.kate.desktop
+
+[X-Foo-Experiment]
+text/plain=whatever.desktop

@@ -1,0 +1,4 @@
+# pins: CRLF line endings must survive Load->Encode byte-for-byte.
+[Default Applications]
+text/plain=org.kde.kate.desktop
+x-scheme-handler/http=firefox.desktop

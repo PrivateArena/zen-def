@@ -1,0 +1,3 @@
+# pins: a file with NO trailing newline: Encode must not add one.
+[Default Applications]
+text/plain=org.kde.kate.desktop

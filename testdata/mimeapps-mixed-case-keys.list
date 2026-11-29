@@ -1,0 +1,5 @@
+# pins: text/HTML and text/html are the SAME key compared normalised, with different values (F23).
+[Default Applications]
+text/HTML=firefox.desktop
+text/html=chromium.desktop
+text/plain=org.kde.kate.desktop

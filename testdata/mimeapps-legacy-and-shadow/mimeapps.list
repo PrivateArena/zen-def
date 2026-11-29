@@ -1,0 +1,4 @@
+# pins: the user registry next to a session shadow that wins for both consumers (F22, D16).
+[Default Applications]
+text/plain=org.kde.kate.desktop
+x-scheme-handler/http=firefox.desktop

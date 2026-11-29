@@ -1,0 +1,13 @@
+# pins: comments, blank lines and odd spacing survive untouched (F23: a competitor dropped them).
+# set by hand on 2025-11-29
+
+[Added Associations]
+text/plain=org.kde.kwrite.desktop;org.kde.kate.desktop;
+ ; a semicolon comment, kept verbatim
+
+[Default Applications]
+# why kate is the default
+text/plain =org.kde.kate.desktop
+text/x-shellscript=org.kde.kate.desktop
+
+image/png=org.kde.gwenview.desktop

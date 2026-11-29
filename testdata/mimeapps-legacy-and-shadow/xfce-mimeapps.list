@@ -1,0 +1,3 @@
+[Default Applications]
+# the shadow: this file beats mimeapps.list when XDG_CURRENT_DESKTOP=XFCE
+text/plain=org.kde.dolphin.desktop

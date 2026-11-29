@@ -1,0 +1,6 @@
+# pins: the "; what happens?" fragment must NEVER become an association id (F23, Mimic).
+[Added Associations]
+image/png=gwenview.desktop ; what happens?
+
+[Default Applications]
+image/png=gwenview.desktop

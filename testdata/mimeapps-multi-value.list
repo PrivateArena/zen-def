@@ -1,0 +1,7 @@
+# pins: multi-id values are a LOSSLESS list (F8): text/html below must never be truncated.
+[Added Associations]
+text/html=firefox.desktop;chromium.desktop;org.kde.kate.desktop;
+
+[Default Applications]
+text/html=a.desktop;b.desktop;
+text/plain=org.kde.kate.desktop
