@@ -1,0 +1,1373 @@
+package ui
+
+// The register wizard, the structured entry editor (Q2/Q3) and the removal of
+// a local entry. Plain data + decisions, no gioui.org: a test drives every
+// step below and asserts the plan, the preview text and the status line.
+//
+// Nothing is written by any Set*/Next* call. Each of the three flows builds a
+// mimeapps.Plan and only Apply touches the disk, in the commitment order of
+// §5.4: .desktop → mimeinfo.cache → mimeapps.list → helpers.rc / helper file.
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"zen-def/internal/desktop"
+	"zen-def/internal/mime"
+	"zen-def/internal/mimeapps"
+	"zen-def/internal/xdg"
+)
+
+// ---------------------------------------------------------------- the wizard ---
+
+// Wizard is the register-an-app dialog's whole state (§5.5's four steps).
+type Wizard struct {
+	Step int // 1 binary · 2 name+icon · 3 types · 4 preview
+
+	// Step 1: the binary.
+	Binary        string
+	BinaryProblem string // why the binary is not usable, "" when it is
+	BinaryOK      bool
+	ID            string   // the id we will write
+	IDs           []string // the id and the collision fallbacks we tried
+	IDSuggested   string   // what we suggested before the user typed
+	IDEdited      bool     // the user typed one: stop re-suggesting
+	IDProblem     string
+	Collision     string // the warning about an existing entry with this id
+	ExistingUser  string // the USER entry we would edit in place (path), "" none
+	EditExisting  bool   // Q2's default: keep the hand-made file, edit it
+
+	// Step 2: name + icon.
+	Name        string
+	Icon        string   // the Icon= value we will write ("" = no icon)
+	IconMode    string   // "guess" · "theme" · "none"
+	IconGuesses []string // GuessIcon candidates (F13): files first, theme name last
+	IconNote    string
+
+	// Step 3: types.
+	Roles       map[mime.Role]bool
+	OtherTypes  string
+	TypeProblem string
+
+	// Step 4: the checkboxes and the plan.
+	AddAssoc   bool
+	XfceHelper bool
+	XfceRole   mime.Role
+	AlsoShadow bool
+	Plan       *mimeapps.Plan
+	PlanText   string
+	Err        string
+
+	// The path browser (F17): our own os.ReadDir chooser, no subprocess, so
+	// the directory and the history are model state a test can set.
+	BrowseDir     string
+	BrowseHist    []string
+	BrowseProblem string
+	Browsing      bool
+}
+
+// planWarnings is the open plan's warning list, for the dialog.
+func (w *Wizard) planWarnings() []mimeapps.Warning {
+	if w == nil || w.Plan == nil {
+		return nil
+	}
+	return w.Plan.Warnings
+}
+
+// BeginWizard opens the register dialog on step 1 with an empty form.
+func (m *Model) BeginWizard() {
+	m.wizard = &Wizard{
+		Step:       1,
+		IconMode:   "guess",
+		Roles:      map[mime.Role]bool{},
+		AddAssoc:   m.addAssoc,
+		AlsoShadow: m.alsoShadow,
+	}
+	m.wizardRefresh()
+}
+
+// WizardData is the open wizard, nil when it is closed.
+func (m *Model) WizardData() *Wizard { return m.wizard }
+
+// WizardCancel closes the dialog. Nothing was written.
+func (m *Model) WizardCancel() {
+	m.wizard, m.plan, m.planSet, m.planKind = nil, nil, false, planNone
+	m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
+}
+
+// WizardBack steps back; from step 1 it closes the dialog.
+func (m *Model) WizardBack() {
+	if m.wizard == nil {
+		return
+	}
+	if m.wizard.Step == 1 {
+		m.WizardCancel()
+		return
+	}
+	m.wizard.Step--
+	m.wizardRefresh()
+}
+
+// WizardNext validates the current step and advances. The last step is the
+// preview: Next there does nothing, the Confirm button applies.
+func (m *Model) WizardNext() error {
+	w := m.wizard
+	if w == nil {
+		return nil
+	}
+	switch w.Step {
+	case 1:
+		if !w.BinaryOK {
+			w.Err = "Pick an existing executable file first."
+			return fmt.Errorf("%s", w.Err)
+		}
+		if err := m.validateID(w.ID); err != nil {
+			w.Err = err.Error()
+			return err
+		}
+	case 2:
+		if strings.TrimSpace(w.Name) == "" {
+			w.Err = "The application needs a name."
+			return fmt.Errorf("%s", w.Err)
+		}
+	case 3:
+		if len(m.wizardTypes()) == 0 {
+			w.Err = "Tick at least one type, or name one under “other types”."
+			return fmt.Errorf("%s", w.Err)
+		}
+	case 4:
+		return nil
+	}
+	w.Err = ""
+	if w.Step < 4 {
+		w.Step++
+	}
+	m.wizardRefresh()
+	return nil
+}
+
+// wizardRefresh recomputes the derived content of the current step. It is the
+// one place the wizard's defaults are (re)decided, so a test can call any
+// setter and then read WizardData().
+func (m *Model) wizardRefresh() {
+	w := m.wizard
+	if w == nil {
+		return
+	}
+	w.Plan, w.PlanText, w.Err = nil, "", ""
+	if w.Step == 4 {
+		m.BuildWizardPlan()
+	}
+}
+
+// WizardSetBinary validates a binary path and derives everything step 1 owns:
+// the id, the collision warning, the existing user entry (Q2), the name, the
+// icon guesses and the guessed roles.
+func (m *Model) WizardSetBinary(p string) {
+	w := m.wizard
+	if w == nil {
+		return
+	}
+	w.Binary = strings.TrimSpace(p)
+	w.BinaryOK, w.BinaryProblem = m.checkBinary(w.Binary)
+	w.Err = w.BinaryProblem
+	if !w.BinaryOK {
+		return
+	}
+	if !w.IDEdited {
+		w.ID, w.IDs = m.suggestID(w.Binary)
+		w.IDSuggested = w.ID
+	}
+	w.Collision = m.idCollisionNote(w.ID)
+	// The plain suggestion being taken is worth a sentence of its own: the
+	// user typed "firefox" and must learn why the box now says
+	// "firefox-portable" (§5.3's collision rule, made visible).
+	if plain := desktop.SuggestID(w.Binary); plain != w.ID && m.byID[plain] != nil {
+		where := m.byID[plain].SourcePath
+		if p := m.userEntryPath(plain); p != "" {
+			where = p
+		}
+		w.Collision = fmt.Sprintf("%s is already taken (%s), so zen-def suggested %s. Type the id yourself if you meant to shadow it.", plain, where, w.ID)
+	}
+	if user := m.binaryOwner(w.Binary); user != "" {
+		// Q2: the entry that already runs this binary IS the thing to edit, so
+		// its id is adopted unless the user typed another one. Writing the
+		// merged result under a NEW id would leave the hand-made file behind
+		// with a copy of itself.
+		if !w.IDEdited {
+			w.ID = user
+			w.IDSuggested = user
+		}
+		w.ExistingUser = m.userEntryPath(user)
+		if w.ExistingUser == "" {
+			w.ExistingUser = filepath.Join(m.userAppsDir(), user)
+		}
+		w.EditExisting = true
+		if w.Collision == "" {
+			w.Collision = "A user entry already points at this binary: " + user + " — editing it in place keeps everything zen-def did not write (Q2)."
+		}
+		// Step 2 starts from what the hand-made file SAYS, not from a prettier
+		// guess at the binary's name: editing in place means the entry keeps
+		// its own identity unless the user changes it.
+		if w.Name == "" || w.Name == prettyName(w.Binary) {
+			if en, err := desktop.ReadEntryIn(m.env, w.ExistingUser); err == nil && en.Name != "" {
+				w.Name = en.Name
+			}
+		}
+	} else if m.userEntryPath(w.ID) != "" {
+		w.ExistingUser = m.userEntryPath(w.ID)
+		w.EditExisting = true
+	}
+	if w.Name == "" {
+		w.Name = prettyName(w.Binary)
+	}
+	w.IconGuesses = desktop.GuessIcon(m.env, w.Binary)
+	if w.IconMode == "guess" {
+		w.Icon = m.guessedIcon(w.IconGuesses)
+	}
+	if len(w.Roles) == 0 {
+		w.Roles = guessRoles(w.Binary, w.guessCategories())
+	}
+}
+
+// guessCategories is the Categories= value implied by the ticked roles; it
+// feeds the icon/role guessing and is what the entry gets (§1's example).
+func (w *Wizard) guessCategories() string { return categoriesFor(w.Roles) }
+
+// checkBinary answers "is this a file we can register?" — existence plus the
+// executable bit (plan §5.5 step 1). It never runs the binary.
+func (m *Model) checkBinary(p string) (bool, string) {
+	if p == "" {
+		return false, "Type or browse to the program's path."
+	}
+	if !filepath.IsAbs(p) {
+		return false, "The path must be absolute: " + p
+	}
+	logical := filepath.Clean(p)
+	fi, err := os.Stat(m.env.ResolvePath(logical))
+	if err != nil {
+		fi, err = os.Stat(logical)
+	}
+	if err != nil {
+		return false, "No such file: " + logical
+	}
+	if fi.IsDir() {
+		return false, logical + " is a directory, not a program"
+	}
+	if !fi.Mode().IsRegular() {
+		return false, logical + " is not a regular file"
+	}
+	if fi.Mode().Perm()&0o111 == 0 {
+		return false, logical + " exists but is not executable (mode " + fi.Mode().Perm().String() + ")"
+	}
+	return true, ""
+}
+
+// validateID accepts what desktop.RenderEntry accepts, with the user's error
+// text rather than the package's.
+func (m *Model) validateID(id string) error {
+	if id == "" {
+		return fmt.Errorf("the entry needs an id, e.g. firefox.desktop")
+	}
+	if !strings.HasSuffix(id, ".desktop") {
+		return fmt.Errorf("the id must end in .desktop: %s", id)
+	}
+	if strings.ContainsAny(id, "/\\") || strings.HasPrefix(id, ".") || id != filepath.Base(id) {
+		return fmt.Errorf("%q would not stay inside the applications directory", id)
+	}
+	for _, r := range strings.TrimSuffix(id, ".desktop") {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
+		default:
+			return fmt.Errorf("%q uses a character the desktop-entry spec forbids (letters, digits, . - _)", id)
+		}
+	}
+	return nil
+}
+
+// suggestID is desktop.SuggestIDIn over every installed id, so a fresh
+// "firefox.desktop" never overwrites the system's Firefox (plan §5.3).
+func (m *Model) suggestID(binary string) (string, []string) {
+	taken := map[string]bool{}
+	for _, a := range m.apps {
+		taken[a.ID] = true
+	}
+	id := desktop.SuggestIDIn(binary, taken)
+	plain := desktop.SuggestID(binary)
+	var list []string
+	if plain != id {
+		list = append(list, plain)
+	}
+	return id, append(list, id)
+}
+
+// idCollisionNote is step 1's collision warning: the id exists, and where.
+func (m *Model) idCollisionNote(id string) string {
+	if id == "" {
+		return ""
+	}
+	a := m.byID[id]
+	if a == nil {
+		return ""
+	}
+	kind := "a system entry"
+	if a.Origin == xdg.LayerUserApps {
+		kind = "an entry in your own applications directory"
+	}
+	if p := m.userEntryPath(id); p != "" {
+		return fmt.Sprintf("%s already exists (%s). The default is to EDIT it in place, so the keys zen-def did not write survive (Q2).", id, p)
+	}
+	return fmt.Sprintf("%s already exists as %s (%s). Writing this id creates a user entry that SHADOWS it — the system file is never touched.", id, kind, a.SourcePath)
+}
+
+// binaryOwner is the id of an existing entry whose Argv0 is exactly this
+// binary: the "this app is already registered under another name" case.
+func (m *Model) binaryOwner(binary string) string {
+	want := filepath.Clean(binary)
+	for _, a := range m.apps {
+		if a.Origin != xdg.LayerUserApps {
+			continue
+		}
+		if a.Argv0 == "" {
+			continue
+		}
+		if filepath.Clean(a.Argv0) == want {
+			return a.ID
+		}
+	}
+	return ""
+}
+
+// guessedIcon is the first candidate that is a real file (F13); the theme-name
+// guess is last, and "" means the letter badge.
+func (m *Model) guessedIcon(cands []string) string {
+	for _, c := range cands {
+		if strings.HasPrefix(c, "/") || filepath.IsAbs(c) {
+			return c
+		}
+	}
+	if len(cands) > 0 {
+		return cands[len(cands)-1]
+	}
+	return ""
+}
+
+// WizardSetID is the id field. Typing it stops the automatic suggestion.
+func (m *Model) WizardSetID(id string) {
+	w := m.wizard
+	if w == nil {
+		return
+	}
+	w.ID, w.IDEdited = strings.TrimSpace(id), true
+	w.Collision = m.idCollisionNote(w.ID)
+	if err := m.validateID(w.ID); err != nil {
+		w.IDProblem, w.Err = err.Error(), err.Error()
+		return
+	}
+	w.IDProblem = ""
+	w.Err = ""
+}
+
+// WizardSetName is the name field.
+func (m *Model) WizardSetName(s string) {
+	if m.wizard != nil {
+		m.wizard.Name = s
+	}
+}
+
+// WizardPickIcon chooses one of the GuessIcon thumbnails, a typed theme name,
+// or "no icon" (mode: "guess" · "theme" · "none").
+func (m *Model) WizardPickIcon(mode, value string) {
+	w := m.wizard
+	if w == nil {
+		return
+	}
+	w.IconMode, w.Icon = mode, strings.TrimSpace(value)
+	switch mode {
+	case "none":
+		w.Icon, w.IconNote = "", "no icon: the app gets a letter badge"
+	case "theme":
+		w.IconNote = "theme name: zen-def writes Icon=" + w.Icon + " and does not resolve it"
+	case "guess":
+		w.IconNote = ""
+		if len(w.IconGuesses) > 0 {
+			w.Icon = m.guessedIcon(w.IconGuesses)
+		}
+	}
+}
+
+// WizardToggleRole ticks one of step 3's role checkboxes.
+func (m *Model) WizardToggleRole(r mime.Role, on bool) {
+	w := m.wizard
+	if w == nil {
+		return
+	}
+	if w.Roles == nil {
+		w.Roles = map[mime.Role]bool{}
+	}
+	w.Roles[r] = on
+	w.TypeProblem = ""
+}
+
+// WizardSetOtherTypes is step 3's free-text field.
+func (m *Model) WizardSetOtherTypes(s string) {
+	if m.wizard != nil {
+		m.wizard.OtherTypes = s
+		m.wizard.TypeProblem = ""
+	}
+}
+
+// WizardSetEditExisting is Q2's choice: keep and edit the hand-made user
+// entry, or write a canonical one.
+func (m *Model) WizardSetEditExisting(on bool) {
+	if m.wizard != nil {
+		m.wizard.EditExisting = on
+	}
+}
+
+// WizardSetAddAssoc / WizardSetXfceHelper / WizardSetAlsoShadow are step 4's
+// checkboxes. The Xfce one only exists when the session is Xfce (F11, D8).
+func (m *Model) WizardSetAddAssoc(on bool) {
+	if m.wizard != nil {
+		m.wizard.AddAssoc = on
+		m.BuildWizardPlan()
+	}
+}
+
+func (m *Model) WizardSetXfceHelper(on bool) {
+	if m.wizard != nil {
+		m.wizard.XfceHelper = on
+		m.BuildWizardPlan()
+	}
+}
+
+func (m *Model) WizardSetAlsoShadow(on bool) {
+	if m.wizard != nil {
+		m.wizard.AlsoShadow = on
+		m.BuildWizardPlan()
+	}
+}
+
+// XfceAvailable reports whether the session is an Xfce one, which is the only
+// case the helper checkbox may appear in (F11).
+func (m *Model) XfceAvailable() bool {
+	for _, d := range m.env.CurrentDesktop {
+		if strings.EqualFold(d, "XFCE") {
+			return true
+		}
+	}
+	return false
+}
+
+// wizardTypes is step 3's answer: the role types plus the free-text ones,
+// normalised, deduplicated, in a stable order.
+func (m *Model) wizardTypes() []mime.Type {
+	w := m.wizard
+	if w == nil {
+		return nil
+	}
+	seen := map[mime.Type]bool{}
+	var out []mime.Type
+	add := func(t mime.Type) {
+		n := mime.Normalize(t)
+		if n == "" || seen[n] {
+			return
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
+	for r, on := range w.Roles {
+		if !on {
+			continue
+		}
+		for _, t := range mime.RoleTypes(r) {
+			add(t)
+		}
+	}
+	for _, t := range parseTypeList(w.OtherTypes) {
+		add(t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// WizardTypes is the type list the wizard will declare and default.
+func (m *Model) WizardTypes() []mime.Type { return m.wizardTypes() }
+
+// WizardTypeNote explains the free-text field's verdict, including the F9 case
+// (a type shared-mime-info has never heard of is still writable).
+func (m *Model) WizardTypeNote() string {
+	w := m.wizard
+	if w == nil {
+		return ""
+	}
+	var unknown []string
+	for _, t := range m.wizardTypes() {
+		if m.db != nil && m.db.Status(t) == mime.UnknownToSystem {
+			unknown = append(unknown, string(t))
+		}
+	}
+	if len(unknown) == 0 {
+		return ""
+	}
+	return strings.Join(unknown, ", ") + " is/are not in the system database — that is allowed (x-scheme-handler/* never is, F9); zen-def writes them anyway."
+}
+
+// parseTypeList reads a user-typed list of MIME types.
+func parseTypeList(s string) []mime.Type {
+	fields := strings.FieldsFunc(s, func(r rune) bool {
+		return r == ';' || r == ',' || r == ' ' || r == '\t' || r == '\n'
+	})
+	out := make([]mime.Type, 0, len(fields))
+	for _, f := range fields {
+		t := mime.Normalize(mime.Type(f))
+		if !strings.Contains(string(t), "/") || strings.ContainsAny(string(t), " \t") {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// categoriesFor is the Categories= value implied by the ticked roles.
+func categoriesFor(roles map[mime.Role]bool) string {
+	var cs []string
+	add := func(c string) {
+		for _, have := range cs {
+			if have == c {
+				return
+			}
+		}
+		cs = append(cs, c)
+	}
+	for r, on := range roles {
+		if !on {
+			continue
+		}
+		switch r {
+		case mime.RoleWebBrowser:
+			add("Network")
+			add("WebBrowser")
+		case mime.RoleMailReader:
+			add("Network")
+			add("Email")
+		case mime.RoleTextEditor:
+			add("Utility")
+			add("TextEditor")
+		case mime.RoleImages:
+			add("Graphics")
+			add("Viewer")
+		case mime.RolePDF:
+			add("Utility")
+			add("Viewer")
+		case mime.RoleVideo:
+			add("AudioVideo")
+		case mime.RoleFiles:
+			add("System")
+			add("FileManager")
+		case mime.RoleTerminal:
+			add("System")
+			add("TerminalEmulator")
+		}
+	}
+	return strings.Join(cs, ";")
+}
+
+// roleForWizard is the role the Xfce helper would be written for, "" when the
+// selection names neither of the two Xfce helper categories (F11 covers only
+// WebBrowser and MailReader).
+func roleForWizard(roles map[mime.Role]bool) mime.Role {
+	if roles[mime.RoleWebBrowser] {
+		return mime.RoleWebBrowser
+	}
+	if roles[mime.RoleMailReader] {
+		return mime.RoleMailReader
+	}
+	return ""
+}
+
+// guessRoles is step 3's pre-tick: the name and the guessed categories.
+func guessRoles(binary, categories string) map[mime.Role]bool {
+	out := map[mime.Role]bool{}
+	n := strings.ToLower(filepath.Base(filepath.Clean(binary)))
+	has := func(sub string) bool { return strings.Contains(n, sub) }
+	switch {
+	case has("firefox"), has("chrome"), has("chromium"), has("brave"), has("edge"), has("opera"), has("vivaldi"), has("browser"):
+		out[mime.RoleWebBrowser] = true
+	case has("thunderbird"), has("betterbird"), has("mailspring"), has("geary"), has("claws"), has("mail"):
+		out[mime.RoleMailReader] = true
+	case has("kate"), has("gedit"), has("nano"), has("vim"), has("emacs"), has("sublime"), has("editor"), has("writer"), has("code"):
+		out[mime.RoleTextEditor] = true
+	case has("gimp"), has("krita"), has("digikam"), has("photocraft"), has("eog"), has("gwenview"), has("image"):
+		out[mime.RoleImages] = true
+	case has("pdf"):
+		out[mime.RolePDF] = true
+	case has("vlc"), has("mpv"), has("mplayer"), has("totem"), has("kdenlive"):
+		out[mime.RoleVideo] = true
+	case has("thunar"), has("nautilus"), has("dolphin"), has("pcmanfm"), has("nemo"):
+		out[mime.RoleFiles] = true
+	case has("term"), has("konsole"), has("alacritty"), has("xterm"), has("kitty"):
+		out[mime.RoleTerminal] = true
+	}
+	for _, c := range strings.Split(categories, ";") {
+		switch strings.TrimSpace(c) {
+		case "WebBrowser":
+			out[mime.RoleWebBrowser] = true
+		case "Email":
+			out[mime.RoleMailReader] = true
+		case "TextEditor":
+			out[mime.RoleTextEditor] = true
+		case "FileManager":
+			out[mime.RoleFiles] = true
+		case "TerminalEmulator":
+			out[mime.RoleTerminal] = true
+		case "Graphics", "Viewer":
+			out[mime.RoleImages] = true
+		case "AudioVideo":
+			out[mime.RoleVideo] = true
+		}
+	}
+	return out
+}
+
+// prettyName is the plan's "de-dasherised basename": firefox-portable →
+// "Firefox Portable".
+func prettyName(binary string) string {
+	s := strings.TrimSuffix(filepath.Base(filepath.Clean(binary)), ".desktop")
+	s = strings.NewReplacer("-", " ", "_", " ", ".", " ").Replace(s)
+	out := strings.Fields(s)
+	for i, w := range out {
+		r := []rune(w)
+		if len(r) > 0 {
+			out[i] = strings.ToUpper(string(r[0])) + string(r[1:])
+		}
+	}
+	if len(out) == 0 {
+		return "Application"
+	}
+	return strings.Join(out, " ")
+}
+
+// BuildWizardPlan is step 4: the exact bytes, in the commitment order, and the
+// text the dialog prints. It is called by Next(3→4) and by every checkbox, and
+// it writes nothing.
+func (m *Model) BuildWizardPlan() {
+	w := m.wizard
+	if w == nil || !w.BinaryOK {
+		return
+	}
+	w.Plan, w.PlanText, w.Err = nil, "", ""
+	if err := m.validateID(w.ID); err != nil {
+		w.Err = err.Error()
+		return
+	}
+	types := m.wizardTypes()
+	if len(types) == 0 {
+		w.Err = "Tick at least one type."
+		return
+	}
+	en, err := m.wizardEntry(w, types)
+	if err != nil {
+		w.Err = err.Error()
+		return
+	}
+	bytes, err := desktop.RenderEntry(en)
+	if err != nil {
+		w.Err = err.Error()
+		return
+	}
+
+	var ws []mimeapps.Write
+	var ops []mimeapps.Op
+	var text strings.Builder
+
+	// 1. the .desktop entry.
+	path := filepath.Join(m.userAppsDir(), w.ID)
+	d, err := mimeapps.Missing(path, 0)
+	if err != nil {
+		w.Err = fmt.Sprintf("%s: %v", path, err)
+		return
+	}
+	ws = append(ws, mimeapps.Write{Path: path, Bytes: bytes, BaseHash: d.Hash()})
+	had := oldMimes(path)
+	ops = append(ops, mimeapps.Op{Path: path, Group: "Desktop Entry", Key: "MimeType",
+		Old: strings.Join(toStrings(had), ";"), New: strings.Join(toStrings(types), ";"), Kind: mimeapps.OpSet})
+	fmt.Fprintf(&text, "1. WRITE %s\n%s\n", path, string(bytes))
+
+	// 2. the desktop database (F19: without it no consumer sees the entry).
+	cw, err := m.cacheWrite(map[string][]mime.Type{w.ID: en.Mimes}, nil)
+	if err != nil {
+		w.Err = err.Error()
+		return
+	}
+	if cw.Path != "" {
+		ws = append(ws, cw)
+		ops = append(ops, mimeapps.Op{Path: cw.Path, Group: "MIME Cache", Key: "(regenerated)", Kind: mimeapps.OpSet,
+			Old: fmt.Sprintf("%d line(s)", m.cacheLineCount(cw.Path)), New: fmt.Sprintf("%d line(s)", strings.Count(string(cw.Bytes), "\n")-1)})
+		fmt.Fprintf(&text, "\n2. WRITE %s\n%s", cw.Path, string(cw.Bytes))
+	}
+
+	// 3. the registry: every declared type in ONE plan (one write per file).
+	id := w.ID
+	doc, err := m.doc()
+	if err != nil {
+		w.Err = err.Error()
+		return
+	}
+	opts := m.options()
+	opts.AddAssoc = w.AddAssoc
+	opts.AlsoWriteShadow = w.AlsoShadow
+	items := make([]mimeapps.Assignment, 0, len(types))
+	for _, t := range types {
+		items = append(items, mimeapps.Assignment{Type: t, ID: id})
+	}
+	rp, err := mimeapps.PlanSetDefaults(m.env, doc, items, opts)
+	if err != nil {
+		w.Err = err.Error()
+		return
+	}
+	ws = append(ws, rp.Writes...)
+	ops = append(ops, rp.Ops...)
+	if len(rp.Ops) > 0 {
+		fmt.Fprintf(&text, "\n3. WRITE %s\n%s\n", doc.Path, rp.Preview())
+	} else {
+		fmt.Fprintf(&text, "\n3. %s already says this — nothing to write\n", doc.Path)
+	}
+
+	// 4. the Xfce helper, only when the session is Xfce and it was ticked.
+	w.XfceRole = roleForWizard(w.Roles)
+	if w.XfceHelper && m.XfceAvailable() && w.XfceRole != "" {
+		hw, hpath, label, err := m.helperWrites(w, en)
+		if err != nil {
+			w.Err = err.Error()
+			return
+		}
+		ws = append(ws, hw...)
+		ops = append(ops, mimeapps.Op{Path: hpath, Group: "Xfce helper", Key: label, Kind: mimeapps.OpSet})
+		fmt.Fprintf(&text, "\n4. WRITE %s\n   and %s → %s\n", hpath,
+			filepath.Join(m.env.ResolvePath(filepath.Join(m.env.ConfigHome, "xfce4", "helpers.rc"))), label)
+	}
+
+	p := mimeapps.NewPlan(m.env, m.hints(), headlineType(types), ws, ops...)
+	for _, t := range types {
+		if m.db != nil && m.db.Status(t) == mime.UnknownToSystem {
+			p.AddWarn(mimeapps.Warning{Code: mimeapps.WarnNotInDB,
+				Msg: fmt.Sprintf("%s is not in the system database — it is still written and readable (F9)", t)})
+		}
+	}
+	if mime.WantsURLs(types[0]) && !strings.Contains(en.Exec, "%u") && !strings.Contains(en.Exec, "%U") {
+		p.AddWarn(mimeapps.Warning{Code: mimeapps.WarnNoFieldCode,
+			Msg: "Exec has no %u, so a URL would not reach the program (D9)."})
+	}
+	for _, wn := range rp.Warnings {
+		p.AddWarn(wn)
+	}
+	w.Plan = p
+	w.PlanText = text.String()
+	m.plan, m.planSet, m.planKind = p, true, planWizard
+}
+
+// headlineType is the type the receipt should speak about: the one a person
+// means by "my browser" when the selection contains it, and the first
+// otherwise. The MimeType= list stays alphabetical, so the bytes do not move.
+func headlineType(types []mime.Type) mime.Type {
+	for _, want := range []mime.Type{"x-scheme-handler/https", "x-scheme-handler/http", "x-scheme-handler/mailto"} {
+		for _, t := range types {
+			if t == want {
+				return t
+			}
+		}
+	}
+	if len(types) > 0 {
+		return types[0]
+	}
+	return ""
+}
+
+// helperWrites is F11's pair: the helper .desktop in $DataHome/xfce4/helpers
+// plus the one line in $ConfigHome/xfce4/helpers.rc.
+func (m *Model) helperWrites(w *Wizard, en desktop.Entry) ([]mimeapps.Write, string, string, error) {
+	cat := "WebBrowser"
+	if w.XfceRole == mime.RoleMailReader {
+		cat = "MailReader"
+	}
+	name := "custom-" + cat
+	helperID := name + ".desktop"
+	dir := m.env.ResolvePath(filepath.Join(m.env.DataHome, "xfce4", "helpers"))
+	hpath := filepath.Join(dir, helperID)
+	execPlain := m.env.ResolvePath(w.Binary)
+	b, err := desktop.RenderXfceHelper(m.env, cat, helperID, en.Exec, execPlain, en.Icon, en.Name)
+	if err != nil {
+		return nil, "", "", err
+	}
+	hd, err := mimeapps.Missing(hpath, 0)
+	if err != nil {
+		return nil, "", "", err
+	}
+	rc := m.env.ResolvePath(filepath.Join(m.env.ConfigHome, "xfce4", "helpers.rc"))
+	kw, err := mimeapps.PatchKV(rc, cat, name)
+	if err != nil {
+		return nil, "", "", err
+	}
+	return []mimeapps.Write{{Path: hpath, Bytes: b, BaseHash: hd.Hash()}, kw}, hpath, cat + "=" + name, nil
+}
+
+// wizardEntry is the entry the wizard writes: a fresh canonical one, or the
+// existing user entry with these fields replaced (Q2).
+func (m *Model) wizardEntry(w *Wizard, types []mime.Type) (desktop.Entry, error) {
+	code := "%F"
+	if mimeWantsAny(types) {
+		code = "%u"
+	}
+	binary := filepath.Clean(w.Binary)
+	exec := desktop.BuildExec(binary, code)
+
+	if w.EditExisting && w.ExistingUser != "" {
+		en, err := desktop.ReadEntryIn(m.env, w.ExistingUser)
+		if err != nil {
+			return en, fmt.Errorf("reading %s: %w", w.ExistingUser, err)
+		}
+		if len(en.Unrepresentable) > 0 {
+			return en, fmt.Errorf("%s holds %s, which zen-def would have to invent or drop. Cancel, and edit the file by hand — zen-def will not rewrite it and lose it (F35).",
+				w.ExistingUser, strings.Join(en.Unrepresentable, "; "))
+		}
+		en.ID = w.ID
+		en.Name = strings.TrimSpace(w.Name)
+		en.Icon = strings.TrimSpace(w.Icon)
+		en.Mimes = mergeTypes(en.Mimes, types)
+		if cats := w.guessCategories(); cats != "" {
+			en.Categories = strings.Split(strings.Trim(cats, ";"), ";")
+		}
+		// The point of the wizard is a working Exec: replace it, but keep the
+		// user's own arguments when the binary is unchanged.
+		if en.Exec == "" || sameBinary(en.Exec, binary) || !strings.Contains(en.Exec, "%") {
+			en.Exec = exec
+		}
+		if en.Keys == nil {
+			en.Keys = map[string]string{}
+		}
+		en.Keys["Exec"] = en.Exec
+		en.Keys["Name"] = en.Name
+		en.Keys["Icon"] = en.Icon
+		en.Keys["MimeType"] = strings.Join(toStrings(en.Mimes), ";") + ";"
+		if cats := w.guessCategories(); cats != "" {
+			en.Keys["Categories"] = cats + ";"
+		}
+		if en.Type == "" {
+			en.Type = "Application"
+			en.Keys["Type"] = en.Type
+		}
+		return en, nil
+	}
+
+	return desktop.Entry{
+		ID:         w.ID,
+		Name:       strings.TrimSpace(w.Name),
+		Icon:       strings.TrimSpace(w.Icon),
+		Exec:       exec,
+		Mimes:      types,
+		Categories: splitListCI(w.guessCategories()),
+		Type:       "Application",
+	}, nil
+}
+
+// sameBinary reports whether an Exec template starts at this very binary.
+func sameBinary(exec, binary string) bool {
+	toks := strings.Fields(exec)
+	if len(toks) == 0 {
+		return false
+	}
+	return strings.Trim(toks[0], `"'`) == binary
+}
+
+// mimeWantsAny reports whether any of the types receives a URL.
+func mimeWantsAny(types []mime.Type) bool {
+	for _, t := range types {
+		if mime.WantsURLs(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeTypes is the union of what the entry declares and what the wizard
+// ticks: editing in place must never drop a type the user had already put in.
+func mergeTypes(have, add []mime.Type) []mime.Type {
+	out := append([]mime.Type(nil), have...)
+	for _, t := range add {
+		n := mime.Normalize(t)
+		found := false
+		for _, h := range out {
+			if mime.Normalize(h) == n {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out = append(out, n)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// splitListCI splits a ";"-list, trimming spaces and empties.
+func splitListCI(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ";") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// oldMimes is the MimeType= an existing file declares, for the diff line.
+func oldMimes(path string) []mime.Type {
+	en, err := desktop.ReadEntryIn(xdg.Load(), path)
+	if err != nil {
+		return nil
+	}
+	return en.Mimes
+}
+
+// WizardApply is step 4's final button: one ApplyAll, then the honest status
+// line from the receipt (§5.5).
+func (m *Model) WizardApply() error {
+	w := m.wizard
+	if w == nil {
+		return fmt.Errorf("the wizard is not open")
+	}
+	if w.Plan == nil {
+		m.BuildWizardPlan()
+	}
+	if w.Plan == nil {
+		err := fmt.Errorf("%s", orEmpty(w.Err, "the wizard has nothing to write"))
+		m.status = StatusLine{Kind: StatusError, Text: err.Error()}
+		return err
+	}
+	m.wizard = nil // the dialog goes away whether or not the write works
+	return m.applyPlan(w.Plan)
+}
+
+// ------------------------------------------------------------------ the edit ---
+
+// Editor is the structured entry editor (Q3): the same fields as the wizard,
+// pre-filled from the user's entry, and no raw text box.
+type Editor struct {
+	ID                          string
+	Source                      string // the file that will be written
+	Kind                        string // "user entry" · "system entry (a user copy will be written)"
+	Name                        string
+	Icon                        string
+	Exec                        string
+	Mimes                       string // the ";"-list, editable as text
+	Categories                  string
+	Terminal, NoDisplay, Hidden bool
+
+	Kept     []string // what the edit carries over untouched (X- keys, groups…)
+	Warning  string   // the F35 refusal, when the entry cannot be represented
+	Plan     *mimeapps.Plan
+	PlanText string
+	Err      string
+	base     desktop.Entry
+}
+
+// BeginEdit opens the editor on one installed id.
+func (m *Model) BeginEdit(id string) error {
+	a := m.byID[id]
+	if a == nil {
+		return fmt.Errorf("%s is not in the catalog", id)
+	}
+	en := m.sourceEntry(a)
+	e := &Editor{
+		ID:         id,
+		Kind:       "system entry (a user copy will be written)",
+		Source:     filepath.Join(m.userAppsDir(), id),
+		Name:       en.Name,
+		Icon:       en.Icon,
+		Exec:       en.Exec,
+		Mimes:      strings.Join(toStrings(en.Mimes), ";"),
+		Categories: strings.Join(en.Categories, ";"),
+		Terminal:   en.Terminal,
+		NoDisplay:  en.NoDisplay,
+		Hidden:     en.Hidden,
+		base:       en,
+	}
+	if p := m.userEntryPath(id); p != "" {
+		e.Kind, e.Source = "user entry", p
+	}
+	for k := range en.Keys {
+		switch k {
+		case "Type", "Name", "Icon", "Exec", "MimeType", "Categories", "Comment", "GenericName", "Terminal", "NoDisplay", "Hidden":
+		default:
+			e.Kept = append(e.Kept, k)
+		}
+	}
+	sort.Strings(e.Kept)
+	if len(en.Unrepresentable) > 0 {
+		e.Warning = fmt.Sprintf("%s holds %s. zen-def refuses to rewrite it, because the result would LOSE those bytes (F35). Edit the file in a text editor instead.",
+			e.Source, strings.Join(en.Unrepresentable, "; "))
+	}
+	for _, g := range en.Extra {
+		e.Kept = append(e.Kept, "["+g.Name+"]")
+	}
+	m.editor = e
+	m.BuildEditPlan()
+	return nil
+}
+
+// EditorData is the open editor, nil when closed.
+func (m *Model) EditorData() *Editor { return m.editor }
+
+// EditorCancel closes the editor without writing.
+func (m *Model) EditorCancel() {
+	m.editor, m.plan, m.planSet, m.planKind = nil, nil, false, planNone
+	m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
+}
+
+// EditorSet changes one field. The switch is by name so the Layout file holds
+// no logic.
+func (m *Model) EditorSet(field, value string) {
+	e := m.editor
+	if e == nil {
+		return
+	}
+	switch field {
+	case "name":
+		e.Name = value
+	case "icon":
+		e.Icon = value
+	case "exec":
+		e.Exec = value
+	case "types":
+		e.Mimes = value
+	case "categories":
+		e.Categories = value
+	}
+	m.BuildEditPlan()
+}
+
+// EditorSetBool is the same for the three booleans.
+func (m *Model) EditorSetBool(field string, on bool) {
+	e := m.editor
+	if e == nil {
+		return
+	}
+	switch field {
+	case "terminal":
+		e.Terminal = on
+	case "nodisplay":
+		e.NoDisplay = on
+	case "hidden":
+		e.Hidden = on
+	}
+	m.BuildEditPlan()
+}
+
+// BuildEditPlan renders what the editor currently says. The save is
+// RenderEntry of the MERGED entry, so keys the form has no field for survive.
+func (m *Model) BuildEditPlan() {
+	e := m.editor
+	if e == nil {
+		return
+	}
+	e.Plan, e.PlanText, e.Err = nil, "", ""
+	if e.Warning != "" {
+		e.Err = e.Warning
+		return
+	}
+	if err := m.validateID(e.ID); err != nil {
+		e.Err = err.Error()
+		return
+	}
+	if strings.TrimSpace(e.Name) == "" {
+		e.Err = "The entry needs a Name."
+		return
+	}
+	if strings.TrimSpace(e.Exec) == "" {
+		e.Err = "The entry needs an Exec."
+		return
+	}
+	en := e.base
+	en.ID = e.ID
+	en.Name = strings.TrimSpace(e.Name)
+	en.Icon = strings.TrimSpace(e.Icon)
+	en.Exec = strings.TrimSpace(e.Exec)
+	en.Mimes = parseTypeList(e.Mimes)
+	en.Categories = splitListCI(e.Categories)
+	en.Terminal, en.NoDisplay, en.Hidden = e.Terminal, e.NoDisplay, e.Hidden
+	if en.Keys == nil {
+		en.Keys = map[string]string{}
+	}
+	en.Keys["Name"] = en.Name
+	en.Keys["Icon"] = en.Icon
+	en.Keys["Exec"] = en.Exec
+	en.Keys["MimeType"] = strings.Join(toStrings(en.Mimes), ";")
+	if len(en.Mimes) > 0 {
+		en.Keys["MimeType"] += ";"
+	}
+	en.Keys["Categories"] = strings.Join(en.Categories, ";")
+	if len(en.Categories) > 0 {
+		en.Keys["Categories"] += ";"
+	}
+	if en.Type == "" {
+		en.Type = "Application"
+	}
+	if en.Keys["Type"] == "" {
+		en.Keys["Type"] = en.Type
+	}
+	bytes, err := desktop.RenderEntry(en)
+	if err != nil {
+		e.Err = err.Error()
+		return
+	}
+	d, err := mimeapps.Missing(e.Source, 0)
+	if err != nil {
+		e.Err = fmt.Sprintf("%s: %v", e.Source, err)
+		return
+	}
+	w := mimeapps.Write{Path: e.Source, Bytes: bytes, BaseHash: d.Hash()}
+	ops := []mimeapps.Op{{Path: e.Source, Group: "Desktop Entry", Key: "(the whole entry)",
+		Old: fmt.Sprintf("%d byte(s)", len(d.Raw())), New: fmt.Sprintf("%d byte(s)", len(bytes)), Kind: mimeapps.OpSet}}
+	var text strings.Builder
+	fmt.Fprintf(&text, "1. WRITE %s  (%s)\n%s\n", e.Source, e.Kind, string(bytes))
+
+	ws := []mimeapps.Write{w}
+	// The entry's types changed, so the index must change with it (F19).
+	cw, err := m.cacheWrite(map[string][]mime.Type{e.ID: en.Mimes}, nil)
+	if err == nil && cw.Path != "" {
+		ws = append(ws, cw)
+		ops = append(ops, mimeapps.Op{Path: cw.Path, Group: "MIME Cache", Key: "(regenerated)", Kind: mimeapps.OpSet})
+		fmt.Fprintf(&text, "\n2. WRITE %s\n%s", cw.Path, string(cw.Bytes))
+	}
+	p := mimeapps.NewPlan(m.env, m.hints(), "", ws, ops...)
+	e.Plan, e.PlanText = p, text.String()
+	m.plan, m.planSet, m.planKind = p, true, planEdit
+}
+
+// EditorApply writes the edited entry.
+func (m *Model) EditorApply() error {
+	e := m.editor
+	if e == nil {
+		return fmt.Errorf("the editor is not open")
+	}
+	if e.Plan == nil {
+		m.BuildEditPlan()
+	}
+	if e.Plan == nil {
+		err := fmt.Errorf("%s", orEmpty(e.Err, "there is nothing to save"))
+		m.status = StatusLine{Kind: StatusError, Text: err.Error()}
+		return err
+	}
+	m.editor = nil
+	return m.applyPlan(e.Plan)
+}
+
+// -------------------------------------------------------------- the removal ---
+
+// Removal is the [Remove local entry…] confirmation: the file to delete, the
+// defaults that would dangle, and the one plan that fixes both.
+type Removal struct {
+	ID     string
+	Source string
+	Name   string
+	// Dangling lists the types whose [Default Applications] names this id:
+	// F20 means removing the entry silently changes what those types open with.
+	Dangling      []mime.Type
+	UnsetDangling bool
+	Types         []mime.Type // what the entry declared (the cache lines it is in)
+	Plan          *mimeapps.Plan
+	PlanText      string
+	Err           string
+}
+
+// BeginRemove opens the removal dialog for one id. Only a user entry can be
+// removed; a system entry is not ours to delete.
+func (m *Model) BeginRemove(id string) error {
+	p := m.userEntryPath(id)
+	if p == "" {
+		return fmt.Errorf("%s is not in %s, so zen-def will not delete it", id, m.userAppsDir())
+	}
+	r := &Removal{ID: id, Source: p, UnsetDangling: true, Name: m.nameOf(id)}
+	if en, err := desktop.ReadEntryIn(m.env, p); err == nil {
+		r.Types = en.Mimes
+	}
+	for _, t := range m.view.Types() {
+		val, ok := m.view.ExplicitDefault(t)
+		if !ok {
+			continue
+		}
+		for _, id2 := range val.IDs {
+			if id2 == id {
+				r.Dangling = append(r.Dangling, t)
+				break
+			}
+		}
+	}
+	sort.Slice(r.Dangling, func(i, j int) bool { return r.Dangling[i] < r.Dangling[j] })
+	m.remove = r
+	m.BuildRemovePlan()
+	return nil
+}
+
+// RemovalData is the open removal, nil when closed.
+func (m *Model) RemovalData() *Removal { return m.remove }
+
+// RemovalCancel closes the dialog without deleting anything.
+func (m *Model) RemovalCancel() {
+	m.remove, m.plan, m.planSet, m.planKind = nil, nil, false, planNone
+	m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
+}
+
+// SetUnsetDangling is the "unset the defaults that point at it" checkbox. It
+// is on by default: leaving a dangling default behind is a silent behaviour
+// change (F20), so the safe default is to clean it up.
+func (m *Model) SetUnsetDangling(on bool) {
+	if m.remove != nil {
+		m.remove.UnsetDangling = on
+		m.BuildRemovePlan()
+	}
+}
+
+// UnsetDanglingOn reports the checkbox.
+func (m *Model) UnsetDanglingOn() bool { return m.remove != nil && m.remove.UnsetDangling }
+
+// BuildRemovePlan is the preview: delete the entry, regenerate the cache in the
+// SAME plan, and unset the defaults the caller agreed to unset.
+func (m *Model) BuildRemovePlan() {
+	r := m.remove
+	if r == nil {
+		return
+	}
+	r.Plan, r.PlanText, r.Err = nil, "", ""
+	var ws []mimeapps.Write
+	var ops []mimeapps.Op
+	var text strings.Builder
+
+	// 1. the registry first: unsetting is reversible by the user, and a
+	//    failure after the delete would leave the dangling default for good.
+	if r.UnsetDangling && len(r.Dangling) > 0 {
+		d, err := m.doc()
+		if err != nil {
+			r.Err = err.Error()
+			return
+		}
+		before := string(d.Encode())
+		var lines []string
+		for _, t := range r.Dangling {
+			old, _ := d.Get(mimeapps.SectionDefaults, string(t))
+			if !d.Delete(mimeapps.SectionDefaults, string(t)) {
+				continue
+			}
+			ops = append(ops, mimeapps.Op{Path: d.Path, Group: mimeapps.SectionDefaults, Key: string(t),
+				Old: old, New: "", Kind: mimeapps.OpDelete})
+			lines = append(lines, fmt.Sprintf("   [%s] %s: %s → (unset)", mimeapps.SectionDefaults, t, old))
+		}
+		if string(d.Encode()) != before {
+			ws = append(ws, mimeapps.Write{Path: d.Path, Bytes: d.Encode(), Mode: d.Mode, BaseHash: d.Hash()})
+			fmt.Fprintf(&text, "1. EDIT %s\n%s\n", d.Path, strings.Join(lines, "\n"))
+		}
+	}
+
+	// 2. the desktop database without this id (F19: a stale line would keep
+	//    advertising an app that no longer exists).
+	cw, err := m.cacheWrite(nil, []string{r.ID})
+	if err != nil {
+		r.Err = err.Error()
+		return
+	}
+	if cw.Path != "" {
+		ws = append(ws, cw)
+		ops = append(ops, mimeapps.Op{Path: cw.Path, Group: "MIME Cache", Key: "(regenerated)", Kind: mimeapps.OpSet})
+		fmt.Fprintf(&text, "\n2. WRITE %s\n%s", cw.Path, string(cw.Bytes))
+	}
+
+	// 3. the entry itself, last: the only irreversible line of the plan, and
+	//    it goes through mimeapps (the single writer), not os.Remove.
+	fi, err := os.Stat(r.Source)
+	if err != nil {
+		r.Err = fmt.Sprintf("%s: %v", r.Source, err)
+		return
+	}
+	d, err := mimeapps.Missing(r.Source, 0)
+	if err != nil {
+		r.Err = fmt.Sprintf("%s: %v", r.Source, err)
+		return
+	}
+	ws = append(ws, mimeapps.Write{Path: r.Source, Delete: true, BaseHash: d.Hash()})
+	ops = append(ops, mimeapps.Op{Path: r.Source, Group: "Desktop Entry", Key: r.ID,
+		Old: fmt.Sprintf("%d byte(s)", fi.Size()), Kind: mimeapps.OpDelete})
+	fmt.Fprintf(&text, "\n3. DELETE %s\n", r.Source)
+	if len(r.Dangling) > 0 && !r.UnsetDangling {
+		fmt.Fprintf(&text, "\n   WARNING: %d default(s) still point at %s:\n", len(r.Dangling), r.ID)
+		for _, t := range r.Dangling {
+			fmt.Fprintf(&text, "     %s\n", t)
+		}
+		fmt.Fprintf(&text, "   GLib will silently open something else for them (F20).\n")
+	}
+
+	p := mimeapps.NewPlan(m.env, m.hints(), "", ws, ops...)
+	if len(ws) == 0 {
+		p.AddWarn(mimeapps.Warning{Msg: "nothing to write"})
+	}
+	r.Plan, r.PlanText = p, text.String()
+	m.plan, m.planSet, m.planKind = p, true, planRemove
+}
+
+// RemovalApply deletes the entry.
+func (m *Model) RemovalApply() error {
+	r := m.remove
+	if r == nil {
+		return fmt.Errorf("the removal dialog is not open")
+	}
+	if r.Plan == nil {
+		m.BuildRemovePlan()
+	}
+	if r.Plan == nil || len(r.Plan.Writes) == 0 {
+		err := fmt.Errorf("%s", orEmpty(r.Err, "there is nothing to write"))
+		m.status = StatusLine{Kind: StatusError, Text: err.Error()}
+		return err
+	}
+	m.remove = nil
+	return m.applyPlan(r.Plan)
+}
+
+// ------------------------------------------------------------- shared bits ---
+
+// applyPlan is the one write path: the module's Apply, the receipt's sentence,
+// a catalog re-read and a registry refresh. The status line comes from
+// mimeapps.Receipt, never from the intent (§5.5).
+func (m *Model) applyPlan(p *mimeapps.Plan) error {
+	m.plan, m.planSet, m.planKind = nil, false, planNone
+	r, err := mimeapps.Apply(p)
+	m.status = statusFromReceipt(r, err)
+	if err != nil {
+		m.Refresh()
+		return err
+	}
+	// The catalog is stale the moment we write an entry: re-read it inline.
+	// Writes already block the window by contract (§5.5), and a second pass is
+	// the price of the Applications tab telling the truth right afterwards.
+	m.reloadCatalog()
+	m.Refresh()
+	return nil
+}
+
+// reloadCatalog re-reads the .desktop tree synchronously after a write.
+func (m *Model) reloadCatalog() {
+	apps, rep := desktop.Catalog(m.env)
+	m.apps, m.appRep = apps, rep
+	m.buildIndexes()
+	m.recalcApps()
+}
+
+func orEmpty(s, def string) string {
+	if strings.TrimSpace(s) == "" {
+		return def
+	}
+	return s
+}

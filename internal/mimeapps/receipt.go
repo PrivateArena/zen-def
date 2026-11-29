@@ -58,9 +58,14 @@ func Apply(p *Plan) (Receipt, error) {
 
 // verify re-merges the registry and fills the outcome fields.
 func (r *Receipt) verify(p *Plan) {
-	if r.Type == "" || p.env.ConfigHome == "" {
-		// Nothing to read back from (a bare ApplyAll, or an Env without a
-		// config home). Say so rather than leaving the field empty and silent.
+	if r.Type == "" {
+		// The plan named no single type — a cache rebuild, a helper write, a
+		// registration. There is nothing to read back, and saying so in every
+		// receipt would be noise.
+		return
+	}
+	if p.env.ConfigHome == "" {
+		// Say so rather than leaving the field empty and silent.
 		if r.Explicit == "" {
 			r.Notes = append(r.Notes, "no XDG_CONFIG_HOME to read the registry back from")
 		}

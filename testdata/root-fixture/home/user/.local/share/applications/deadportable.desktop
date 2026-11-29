@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Dead Portable AppImage
+Comment=A user entry whose binary is on an unmounted disk (F20 witness)
+Exec=/media/jang/home/PortableApp/not-really-here/appimage %u
+Icon=deadportable
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/plain;x-scheme-handler/mid;

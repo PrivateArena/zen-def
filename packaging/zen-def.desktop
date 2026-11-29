@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Default Applications
+GenericName=File type settings
+Comment=See and change which application opens each file type, link and task
+Keywords=MIME;default;browser;mail;file type;association;desktop;
+Exec=zen-def
+Icon=zen-def
+Terminal=false
+NoDisplay=false
+Categories=Settings;X-XFCE-SettingsDialog;
+StartupNotify=false
+X-XFCE-SettingsDialog=false

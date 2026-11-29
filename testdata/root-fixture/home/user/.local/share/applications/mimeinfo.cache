@@ -1,0 +1,4 @@
+[MIME Cache]
+text/html=firefox.desktop;
+text/plain=firefox.desktop;
+x-scheme-handler/https=firefox.desktop;

@@ -1,0 +1,9 @@
+# zen-def demo registry — the comments and the blank line must survive every write.
+
+[Added Associations]
+text/plain=org.kde.kate.desktop;miniapp.desktop;
+x-scheme-handler/https=firefox.desktop;
+
+[Default Applications]
+text/plain=org.kde.kate.desktop
+x-scheme-handler/https=firefox.desktop

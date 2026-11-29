@@ -105,11 +105,27 @@ func decode(path string) (image.Image, error) {
 // id is the .desktop id, which is also the seed of the badge colour, so the
 // same app always gets the same colour across a session.
 func (c *iconCache) icon(gtx layout.Context, th *material.Theme, m *Model, id string, px int) layout.Dimensions {
+	if id == "" {
+		// No app to wear: an empty plate. A letter badge for the empty string
+		// used to print "?", which read as a bug in the row's data rather
+		// than as "nothing is the default here" (phase 6's live-run note).
+		return emptyBox(gtx, px)
+	}
 	_, path := m.IconFor(id, px)
 	if o, ok := c.image(path); ok {
 		return imageBox(gtx, o, px)
 	}
 	return c.letter(gtx, th, letterFor(id), id, px)
+}
+
+// emptyBox is the neutral square for a row with no app behind it.
+func emptyBox(gtx layout.Context, px int) layout.Dimensions {
+	box := image.Pt(px, px)
+	st := clip.UniformRRect(image.Rectangle{Max: box}, px/4).Push(gtx.Ops)
+	paint.ColorOp{Color: color.NRGBA{R: 0xee, G: 0xee, B: 0xee, A: 0xff}}.Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+	st.Pop()
+	return layout.Dimensions{Size: box}
 }
 
 // imageBox draws an image scaled into a px×px square.
@@ -142,6 +158,9 @@ func max1(n int) int {
 // → "F". It is a fallback label, not a name — the row prints the name anyway.
 func letterFor(id string) string {
 	s := strings.TrimSuffix(id, ".desktop")
+	if s == "" {
+		return "?"
+	}
 	if i := strings.LastIndexAny(s, "/."); i >= 0 && i+1 < len(s) {
 		// Prefer the last dotted component: "org.kde.kate" reads as a Kate,
 		// not as an "o".

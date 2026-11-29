@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=No Exec App
+Comment=Entry without an Exec key (ExecNoKey witness)
+Icon=help-faq
+Categories=Utility;

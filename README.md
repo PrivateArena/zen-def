@@ -1,0 +1,185 @@
+# zen-def — Default Applications
+
+A small Linux desktop tool that answers one question honestly — *what opens
+this, and why?* — and lets you change the answer. It is a Gio GUI over the
+freedesktop MIME registry: it reads the XDG layers, shows who owns each
+decision, and writes byte-preserving files when you tell it to.
+
+The headline use case is the binary that ships no `.desktop` file: a portable
+Firefox, an AppImage, a script in `~/bin`. Every other tool of its kind can
+only list what is already registered; zen-def registers the missing entry,
+rebuilds the desktop database so consumers can actually see it, and makes it
+the default — including Xfce's separate *helper* mechanism, which is what
+`xdg-settings get default-web-browser` reads.
+
+---
+
+## The three tasks it is built around
+
+**T1 — "Make my portable browser *the* browser."**
+Applications tab → `Register portable app…` → four steps (program, name and
+icon, which types, preview) → `Register`. zen-def writes
+
+1. `~/.local/share/applications/<id>.desktop` — `Exec=… %u` for a URL role,
+   the icon guessed from the program's own directory, and if a user entry
+   already runs that binary it is **edited in place** so the keys zen-def did
+   not write survive;
+2. `~/.local/share/applications/mimeinfo.cache` — regenerated in the same
+   transaction. Without this line no GLib consumer (Thunar's *Open With*,
+   `gio mime`, `xdg-open`) ever sees the entry;
+3. `~/.config/mimeapps.list` — `[Default Applications]` plus
+   `[Added Associations]` lines for every type you ticked, one write for the
+   whole bundle;
+4. optionally, and only when the session is Xfce:
+   `~/.local/share/xfce4/helpers/custom-WebBrowser.desktop` and the
+   `WebBrowser=custom-WebBrowser` line in `~/.config/xfce4/helpers.rc`.
+
+**T2 — "What opens this file?"**
+Type a path (`~/notes.conf`) into the Types tab's search field. zen-def
+resolves it by extension and, when no glob matches — `.conf` has none in
+shared-mime-info — by *content*, and says which of the two it did. Pick an
+app, preview the one-line diff, save. The panel states that the change applies
+to every file of that type, and names the file that will be written.
+
+**T3 — "Register my mail reader."**
+Identical to T1 with the Mail role: `x-scheme-handler/mailto` and
+`text/rfc822-headers`, `Categories=Network;Email;`, and the Xfce `MailReader`
+helper behind the same checkbox.
+
+---
+
+## What you see, and what it means
+
+### Explicit versus implicit (the reason the two lists disagree with `gio`)
+
+Every row separates **what a file actually says** from **what a consumer would
+guess with nothing set**. A `;`-list default (`a.desktop; b.desktop`) is shown
+in full, never truncated to its first entry, and the row names its owner:
+`user` (your `~/.config/mimeapps.list`), `shadow` (the desktop-specific
+`xfce-mimeapps.list`), `system` (`/etc/xdg`, the data dirs), `defaults`. When
+nothing is set the row reads `no default set — would open with X (implicit)`
+and **nothing is pre-selected**: `gio` and `xdg-mime` disagree about the
+implicit value, so zen-def never writes or ticks a guess.
+
+### The Applications tab
+
+Every installed entry — including the ones a desktop would hide. Each row
+carries the origin badge (user/system), its declared type count, its `Exec`
+target, and the badges that explain why a consumer may not offer it:
+`binary not found`, `not in $PATH`, `not executable`, `no Exec key`,
+`no %f or %u`, `NoDisplay`, `Hidden`, and *another entry points at this
+binary* for the `firefox` / `firefox-wayland` case. A dead binary is listed
+with words on it rather than disappearing, because a portable binary on an
+unmounted disk is exactly who this tool is for.
+
+Buttons: `Register portable app…`, `Edit entry…`, `Remove local entry…`,
+`Reveal path`, `Rebuild desktop database…` (enabled only when the user's
+`mimeinfo.cache` really is behind the entries on disk), `Refresh`.
+`Reveal path` prints the entry's path in the detail pane and the status line —
+it does not launch a file manager, because the program never launches anything.
+
+### The shadow file (F22 / D16)
+
+`$XDG_CONFIG_HOME/<desktop>-mimeapps.list` — `xfce-mimeapps.list` on this box —
+**beats** `mimeapps.list` for both GLib and `xdg-mime`, but only when
+`XDG_CURRENT_DESKTOP` is set and non-empty. zen-def reads it always, warns
+when it wins, and offers a per-change checkbox, *off by default*, to write the
+same line there too. It never writes it quietly, and never deletes it.
+
+### What zen-def deliberately does not do
+
+* **No subprocesses.** Nothing in the program runs `gio`, `xdg-mime`, `zenity`
+  or a file manager; `os/exec` appears only in `_test.go` and the Makefile
+  greps for it (`make gates`). The path chooser is its own directory browser.
+* **No system-directory writes.** Everything lands in `$XDG_CONFIG_HOME` and
+  `$XDG_DATA_HOME`. Editing a system entry writes a *copy* into your own
+  applications directory, which is the standard override, and says so.
+* No launching of applications, no "Open With" replacement, no undo journal,
+  no watching for external edits (a plan whose file changed underneath it is
+  refused instead, and says which file).
+* `.desktop` files are **semantically**, not byte-wise, preserved (key order
+  and list terminators are normalised); the byte-exactness promise belongs to
+  `mimeapps.list`, which is a human-edited file. An entry whose groups
+  zen-def cannot re-emit (keys before any header, a malformed header) is
+  **refused** with an explanation rather than rewritten and shortened.
+
+---
+
+## Building and testing
+
+```
+make all            # gates + vet + tests
+make bin            # bin/zen-def
+make gates          # the two rules: no subprocesses, one file writer
+make interop        # the oracle-backed tests (skips missing tools)
+go test -race ./internal/... -count=1
+```
+
+Running it over a fixture filesystem — the real code, the real plan/apply
+path, and nothing of your own registry at risk:
+
+```
+make demo-rooted                 # testdata/root-fixture
+make demo-rooted Root=<dir>      # any tree shaped like it
+make demo-scratch                # a throwaway $HOME, the real /usr/share
+```
+
+`demo-rooted` pins `HOME=/home/user`, because `ZENDEF_ROOT` prefixes *every*
+path the environment hands out and the demo user lives at
+`<root>/home/user`.
+
+The end-to-end proof is `internal/ui/story_test.go`: it drives the real Model
+through the wizard in a scratch `$HOME`, writes for real, and then asks
+`gio`, `xdg-mime`, `update-desktop-database`, `desktop-file-validate` and
+`xdg-settings` — each under `env -i HOME=<scratch>` — whether they agree. It
+is skipped under `-short` or when a tool is missing.
+
+---
+
+## Manual oracle checklist
+
+Run these by hand after using the app on a real session. They are the
+acceptance line of the plan: the tool is correct when the *system* agrees with
+what the window said.
+
+| Check | Command | What a correct answer looks like |
+|---|---|---|
+| Type of a `.conf` file | `gio info ~/notes.conf` | `text/plain` — and zen-def found it by **content**, because no `*.conf` glob exists |
+| Default of a type | `gio mime text/plain` | the id zen-def wrote, under *Default application* |
+| Same, xdg-mime's view | `xdg-mime query default text/plain` | the same id (the two disagree only about the *implicit* value) |
+| The Xfce helper | `xdg-settings get default-web-browser` | `custom-WebBrowser.desktop` after ticking the helper checkbox; something else when you did not |
+| A link really opens | `gio open https://example.com` | your newly registered browser. If it does not and the registry looks right, the entry's `Exec` has no `%u`, or the binary is unreachable — F20: GLib silently picks somebody else |
+| Thunar | right-click a file → *Open With* | the new entry is listed. If it is missing, the `mimeinfo.cache` write did not happen — F19 |
+
+> **`gio mime <path>` is broken on this box** (it answers "No default
+> applications" while a default exists). Use `gio info <path>` for the type and
+> `gio mime <type>` for the default. Do not chase it; it is a known bug in the
+> tool, not in these files.
+
+Two divergences are deliberate and are asserted by the tests, so a future
+"fix" cannot quietly reintroduce them: the *implicit* default (F21) and the
+visibility of an entry with an unreachable `Exec` (F20).
+
+---
+
+## Layout
+
+```
+cmd/zen-def/        the window's entry point
+internal/xdg/       $XDG_* · layer order · locale · ZENDEF_ROOT
+internal/mime/      the type universe · globs · sniff · roles
+internal/desktop/   .desktop parsing and rendering · mimeinfo.cache · icons
+internal/mimeapps/  the registry document · the plans · the ONLY file writer
+internal/ui/        all state and all Gio: model.go (types tab),
+                    appmodel.go + entryops.go (decisions, no gioui),
+                    types.go apps.go pathbrowser.go entrydialogs.go
+                    preview.go icons.go (pixels only)
+testdata/           fixtures, goldens, and root-fixture/ (a whole fake box)
+packaging/          zen-def.desktop (passes desktop-file-validate) + zen-def.svg
+```
+
+Writes are ordered by increasing commitment — `.desktop` → `mimeinfo.cache` →
+`mimeapps.list` → `helpers.rc` — so a failure part-way through leaves a state
+you can finish from, and the receipt says which file stopped it. After any
+write the status line quotes what the registry answers *now* and which file
+owns that answer, never what the button intended.

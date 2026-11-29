@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "fixture stand-in for kate, so this entry classifies as ExecOK under the rooted PATH"

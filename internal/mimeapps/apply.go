@@ -51,11 +51,17 @@ const (
 // sha256 of the content the plan was built from (Doc.Hash); the zero value means
 // "no staleness check" and is only right for a file rendered from scratch whose
 // previous content nobody read.
+//
+// Delete turns the entry into a REMOVAL of Path instead of a write: this is the
+// module's only delete primitive, so "Remove local entry…" (phase 7) goes
+// through the same fingerprint check, the same ordering and the same receipt as
+// every other mutation instead of calling os.Remove from the UI.
 type Write struct {
 	Path     string
 	Bytes    []byte
 	Mode     fs.FileMode
 	BaseHash [32]byte
+	Delete   bool
 }
 
 // ApplyAll writes the list in order and stops at the first failure. It is the
@@ -85,6 +91,9 @@ func ApplyAll(ws []Write) (Receipt, error) {
 		if w.Path == "" {
 			return r, fmt.Errorf("mimeapps: write %d has no path", i)
 		}
+		if w.Delete {
+			w.Bytes = nil // a removal has no content to compare or write
+		}
 		res, err := writeOne(w)
 		r.Notes = append(r.Notes, res.notes...)
 		if err != nil {
@@ -110,8 +119,39 @@ type result struct {
 	notes     []string
 }
 
+// removeOne deletes one file. A missing file is "already done", not an error:
+// the plan said "this must not exist", and it does not.
+//
+// A symlink is UNLINKED, never followed: the user's dotfile repository holds
+// the real bytes (F12), and deleting an entry means "this application is no
+// longer registered here", not "destroy the file the link points at".
+func removeOne(w Write) (result, error) {
+	var res result
+	if _, err := os.Lstat(w.Path); err != nil {
+		if cannotExist(err) {
+			res.unchanged = true
+			return res, nil
+		}
+		return res, fmt.Errorf("%s: %w", w.Path, err)
+	}
+	if fi, err := os.Lstat(w.Path); err == nil && fi.IsDir() {
+		return res, fmt.Errorf("%s is a directory, not an entry", w.Path)
+	}
+	if err := os.Remove(w.Path); err != nil {
+		return res, fmt.Errorf("%s: %w", w.Path, err)
+	}
+	dir := filepath.Dir(w.Path)
+	if err := syncDir(dir); err != nil {
+		res.notes = append(res.notes, fmt.Sprintf("could not fsync %s: %v", dir, err))
+	}
+	return res, nil
+}
+
 // writeOne performs one atomic write.
 func writeOne(w Write) (result, error) {
+	if w.Delete {
+		return removeOne(w)
+	}
 	var res result
 	target, viaSymlink := writeTarget(w.Path)
 

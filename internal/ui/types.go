@@ -1,14 +1,20 @@
 package ui
 
 import (
+	"image"
+	"image/color"
 	"strings"
 
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
+
+	"zen-def/internal/mime"
 )
 
 // typesTab is the Types tab: the search field, the list of types, and the
@@ -29,7 +35,14 @@ type typesTab struct {
 	assign  widget.Clickable
 	unset   widget.Clickable
 	refresh widget.Clickable
+	clear   widget.Clickable
+
+	roleClicks map[roleKey]*widget.Clickable
 }
+
+// roleKey keys the strip's click areas; a map keeps them stable across a
+// re-sort of the list rather than shifting with the index.
+type roleKey struct{ n int }
 
 const (
 	iconRow     = 20 // dp, the row icon
@@ -93,6 +106,140 @@ func (t *typesTab) handleEvents(gtx layout.Context, m *Model) {
 	if t.refresh.Clicked(gtx) {
 		m.Refresh()
 	}
+	if t.clear.Clicked(gtx) {
+		m.ClearRole()
+	}
+	for i, r := range roleOrder {
+		c := t.roleClick(r, i)
+		if c.Clicked(gtx) {
+			m.ChooseRole(r)
+		}
+	}
+}
+
+// roleOrder is the strip's order: the plan §5.2 table's rows.
+var roleOrder = []mime.Role{
+	mime.RoleWebBrowser, mime.RoleMailReader, mime.RoleTextEditor, mime.RoleImages,
+	mime.RolePDF, mime.RoleVideo, mime.RoleFiles, mime.RoleTerminal,
+}
+
+// roleStrip is the Common-tasks row at the very top of the tab (§5.5): eight
+// buttons, each of which turns the assign into a one-preview bundle.
+func (t *typesTab) roleStrip(gtx layout.Context, th *material.Theme, m *Model) layout.Dimensions {
+	roles := m.Roles()
+	if len(roles) == 0 {
+		return layout.Dimensions{}
+	}
+	ws := make([]layout.Widget, 0, len(roles)+1)
+	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
+		l := material.Caption(th, "Common tasks")
+		l.TextSize = unit.Sp(9)
+		l.Color = fade(th.Palette.Fg, 0.5)
+		return layout.UniformInset(unit.Dp(4)).Layout(gtx, l.Layout)
+	})
+	for i, r := range roles {
+		i, r := i, r
+		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
+			c := t.roleClick(r.Role, i)
+			clicked := c.Clicked(gtx)
+			dims := c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return t.roleChip(gtx, th, r, r.Active)
+			})
+			if clicked {
+				m.ChooseRole(r.Role)
+			}
+			return dims
+		})
+	}
+	return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		macro := op.Record(gtx.Ops)
+		dims := layout.Flex{Axis: layout.Horizontal}.Layout(gtx, flexChildren(ws)...)
+		call := macro.Stop()
+		paintRect(gtx, dims.Size, mix(th.Palette.Bg, th.Palette.Fg, 0.04))
+		call.Add(gtx.Ops)
+		return dims
+	})
+}
+
+// flexChildren turns widgets into rigid Flex children.
+func flexChildren(ws []layout.Widget) []layout.FlexChild {
+	cs := make([]layout.FlexChild, 0, len(ws))
+	for _, w := range ws {
+		cs = append(cs, layout.Rigid(w))
+	}
+	return cs
+}
+
+// roleChip is one button of the strip: the role, and the app that already
+// covers all of its types, so "who is my browser right now?" is answered
+// before anything is clicked.
+func (t *typesTab) roleChip(gtx layout.Context, th *material.Theme, r RoleEntry, active bool) layout.Dimensions {
+	border := mix(th.Palette.Fg, th.Palette.Bg, 0.78)
+	bg := mix(th.Palette.Bg, th.Palette.Fg, 0.03)
+	if active {
+		bg = mix(th.Palette.Bg, th.Palette.ContrastBg, 0.25)
+		border = th.Palette.ContrastBg
+	}
+	return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(3), Right: unit.Dp(3)}.Layout(gtx,
+		func(gtx layout.Context) layout.Dimensions {
+			macro := op.Record(gtx.Ops)
+			dims := layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				sub := r.Current
+				switch {
+				case sub != "":
+					sub = m0(sub)
+				case active:
+					sub = "click to clear"
+				default:
+					sub = "not set as a whole"
+				}
+				return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						l := material.Body1(th, r.Label)
+						l.TextSize = unit.Sp(11)
+						l.Color = th.Palette.Fg
+						return l.Layout(gtx)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						l := material.Caption(th, sub)
+						l.TextSize = unit.Sp(9)
+						l.Color = fade(th.Palette.Fg, 0.35)
+						return l.Layout(gtx)
+					}),
+				)
+			})
+			call := macro.Stop()
+			fillRounded(gtx, image.Rectangle{Max: dims.Size}, gtx.Dp(unit.Dp(5)), border)
+			pad := gtx.Dp(unit.Dp(1))
+			fillRounded(gtx, image.Rectangle{
+				Min: image.Pt(pad, pad), Max: image.Pt(dims.Size.X-pad, dims.Size.Y-pad)}, gtx.Dp(unit.Dp(4)), bg)
+			call.Add(gtx.Ops)
+			return dims
+		})
+}
+
+// m0 is the friendly form of a desktop id for a chip: no vendor prefix, no
+// ".desktop".
+func m0(id string) string {
+	s := strings.TrimSuffix(id, ".desktop")
+	if i := strings.LastIndex(s, "."); i >= 0 {
+		s = s[i+1:]
+	}
+	return s
+}
+
+// roleClick returns (creating on demand) the click area of one role button.
+func (t *typesTab) roleClick(r mime.Role, i int) *widget.Clickable {
+	if t.roleClicks == nil {
+		t.roleClicks = map[roleKey]*widget.Clickable{}
+	}
+	k := roleKey{i}
+	c, ok := t.roleClicks[k]
+	if !ok {
+		c = &widget.Clickable{}
+		t.roleClicks[k] = c
+	}
+	return c
 }
 
 // clickRow lays out row i, registers the row as its own click area, and
@@ -143,6 +290,9 @@ func (t *typesTab) Layout(gtx layout.Context, th *material.Theme, m *Model, icon
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return t.roleStrip(gtx, th, m)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return t.searchBar(gtx, th, m)
 		}),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -166,9 +316,13 @@ func (t *typesTab) searchBar(gtx layout.Context, th *material.Theme, m *Model) l
 	return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				ed := material.Editor(th, &t.search, "extension, type, description, app — or the path of a file")
-				ed.TextSize = unit.Sp(12)
-				return layout.UniformInset(unit.Dp(4)).Layout(gtx, ed.Layout)
+				return framed(th, func(gtx layout.Context) layout.Dimensions {
+					return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						ed := material.Editor(th, &t.search, "extension, type, description, app — or the path of a file")
+						ed.TextSize = unit.Sp(12)
+						return ed.Layout(gtx)
+					})
+				})(gtx)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				b := material.Button(th, &t.refresh, "Refresh")
@@ -248,10 +402,22 @@ func (t *typesTab) row(gtx layout.Context, th *material.Theme, m *Model, icons *
 // implicit one, so a row is never an empty square for a reason the user
 // cannot read. The decision itself lives in the model's Row.
 func (t *typesTab) iconOf(r Row) string {
-	if r.Explicit != "" && !strings.Contains(r.Explicit, ";") && !strings.Contains(r.Explicit, " ") {
-		return r.Explicit
+	if r.Explicit != "" {
+		// A multi-value default ("a.desktop; b.desktop") wears the FIRST id's
+		// icon: the list is the answer, and its head is what a consumer tries
+		// first. Phase 6 passed the whole string to the icon resolver, which
+		// knew no such id and drew a "?".
+		return firstID(r.Explicit)
 	}
 	return r.Implicit
+}
+
+// firstID is the head of a displayed ";-list" default.
+func firstID(v string) string {
+	if i := strings.IndexAny(v, "; "); i >= 0 {
+		v = strings.TrimSpace(v[:i])
+	}
+	return v
 }
 
 // detailPane is the right-hand column: what the type is, what opens it, and
@@ -280,19 +446,34 @@ func (t *typesTab) detailPane(gtx layout.Context, th *material.Theme, m *Model, 
 			})
 		})
 	}
-	ws = append(ws,
-		func(gtx layout.Context) layout.Dimensions { return buttonBar(gtx, th, t, m) },
-		func(gtx layout.Context) layout.Dimensions { return footerBlock(gtx, th, d) },
+	// The buttons are NOT in the scroll list any more: with 200 candidates the
+	// action the user came for was below the end of the pane (phase 6's
+	// report). They are a footer of the column, always visible.
+	body := func(gtx layout.Context) layout.Dimensions {
+		t.details.Axis = layout.Vertical
+		lst := material.List(th, &t.details)
+		return lst.LayoutWidgets(gtx, ws...)
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+			// The right inset keeps the last pixels of every line clear of the
+			// list's scrollbar, which Gio draws on top of the content.
+			return layout.Inset{Top: unit.Dp(8), Left: unit.Dp(8), Right: unit.Dp(16)}.Layout(gtx, body)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			macro := op.Record(gtx.Ops)
+			dims := layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions { return buttonBar(gtx, th, t, m) }),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions { return footerBlock(gtx, th, d) }),
+				)
+			})
+			call := macro.Stop()
+			paintRect(gtx, dims.Size, mix(th.Palette.Bg, th.Palette.Fg, 0.05))
+			call.Add(gtx.Ops)
+			return dims
+		}),
 	)
-
-	// The right inset keeps the last pixels of every line clear of the list's
-	// scrollbar, which Gio draws on top of the content.
-	return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(8), Right: unit.Dp(16)}.Layout(gtx,
-		func(gtx layout.Context) layout.Dimensions {
-			t.details.Axis = layout.Vertical
-			lst := material.List(th, &t.details)
-			return lst.LayoutWidgets(gtx, ws...)
-		})
 }
 
 // headBlock: the type, its label, its description, its extensions, and how
@@ -400,10 +581,13 @@ func badge(s string, th *material.Theme) string { return "(" + s + ")" }
 // buttonBar: the two actions. Their enable rule is the model's (CanAssign,
 // CanUnset), never a condition in this file.
 func buttonBar(gtx layout.Context, th *material.Theme, t *typesTab, m *Model) layout.Dimensions {
+	if m.roleActive() {
+		// The strip is on: say what the one button really does.
+	}
 	return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				b := material.Button(th, &t.assign, "Set default…")
+				b := material.Button(th, &t.assign, m.AssignLabel())
 				b.TextSize = unit.Sp(12)
 				b.Inset = layout.UniformInset(unit.Dp(10))
 				if !m.CanAssign() {
@@ -420,6 +604,17 @@ func buttonBar(gtx layout.Context, th *material.Theme, t *typesTab, m *Model) la
 				}
 				return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, b.Layout)
 			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if !m.roleActive() {
+					return layout.Dimensions{}
+				}
+				b := material.Button(th, &t.clear, "Clear role")
+				b.TextSize = unit.Sp(11)
+				b.Inset = layout.UniformInset(unit.Dp(8))
+				b.Background = mix(th.Palette.Bg, th.Palette.Fg, 0.12)
+				b.Color = th.Palette.Fg
+				return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, b.Layout)
+			}),
 		)
 	})
 }
@@ -431,4 +626,51 @@ func footerBlock(gtx layout.Context, th *material.Theme, d *Detail) layout.Dimen
 		l.TextSize = unit.Sp(10)
 		return l.Layout(gtx)
 	})
+}
+
+// framed draws a visible box around a field: a rounded border plate behind the
+// content. An unframed Gio editor is a line of text floating on the page
+// colour, and people do not notice it is a field (phase 6's live-run note).
+func framed(th *material.Theme, w layout.Widget) layout.Widget {
+	border := mix(th.Palette.Fg, th.Palette.Bg, 0.72)
+	plate := mix(th.Palette.Bg, th.Palette.Fg, 0.04)
+	return func(gtx layout.Context) layout.Dimensions {
+		macro := op.Record(gtx.Ops)
+		dims := w(gtx)
+		call := macro.Stop()
+		pad := gtx.Dp(unit.Dp(1))
+		if dims.Size.X <= pad*2 || dims.Size.Y <= pad*2 {
+			call.Add(gtx.Ops)
+			return dims
+		}
+		fillRounded(gtx, image.Rectangle{Max: dims.Size}, gtx.Dp(unit.Dp(5)), border)
+		fillRounded(gtx, image.Rectangle{
+			Min: image.Pt(pad, pad),
+			Max: image.Pt(dims.Size.X-pad, dims.Size.Y-pad),
+		}, gtx.Dp(unit.Dp(4)), plate)
+		call.Add(gtx.Ops)
+		return dims
+	}
+}
+
+// paintRounded fills a rounded rectangle at the current origin.
+func paintRounded(gtx layout.Context, size image.Point, radius int, c color.NRGBA) {
+	fillRounded(gtx, image.Rectangle{Max: size}, radius, c)
+}
+
+// paintRoundedInset fills a rounded rectangle inset by px on every side.
+func paintRoundedInset(gtx layout.Context, size image.Point, radius, px int, c color.NRGBA) {
+	r := image.Rectangle{Min: image.Pt(px, px), Max: image.Pt(size.X-px, size.Y-px)}
+	fillRounded(gtx, r, radius, c)
+}
+
+func fillRounded(gtx layout.Context, r image.Rectangle, radius int, c color.NRGBA) {
+	rr := clip.RRect{
+		Rect: r,
+		NW:   radius, NE: radius, SW: radius, SE: radius,
+	}
+	st := rr.Push(gtx.Ops)
+	paint.ColorOp{Color: c}.Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+	st.Pop()
 }

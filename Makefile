@@ -48,8 +48,14 @@ interop:
 	$(GO) test -run 'Interop|Oracle' -v $(PKGS)
 
 # The real app over a fixture filesystem (no risk to the user's registry).
+#
+# HOME is pinned to the fixture's user, because ZENDEF_ROOT prefixes every
+# path the Env hands out: with the real $HOME the app would look in
+# <root>/<real home>, and the demo tree lives at <root>/home/user.
 demo-rooted:
-	ZENDEF_ROOT=$${Root:-testdata/root-fixture} $(GO) run $(CMD)
+	ZENDEF_ROOT=$${Root:-testdata/root-fixture} HOME=/home/user XDG_CONFIG_HOME= XDG_DATA_HOME= \
+	XDG_CONFIG_DIRS=/etc/xdg XDG_DATA_DIRS=/usr/local/share:/usr/share XDG_CURRENT_DESKTOP=XFCE \
+	XDG_MENU_PREFIX=xfce- LANG=en_US.UTF-8 $(GO) run $(CMD)
 
 # The real app with a disposable HOME but the real /usr/share.
 demo-scratch:

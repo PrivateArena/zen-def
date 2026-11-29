@@ -10,6 +10,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
+	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -27,7 +28,14 @@ type UI struct {
 
 	tabs  [2]widget.Clickable
 	types typesTab
+	apps  appsTab
 	prev  preview
+
+	wiz  *wizardDialog
+	edit editorDialog
+	rem  removeDialog
+
+	bannerClicks []widget.Clickable
 }
 
 // New builds the frame around a model. The theme is created by main so the
@@ -35,6 +43,8 @@ type UI struct {
 func New(win *app.Window, th *material.Theme, m *Model) *UI {
 	u := &UI{win: win, th: th, m: m, icons: newIconCache()}
 	u.types.search.SingleLine = true
+	u.apps.search.SingleLine = true
+	u.wiz = newWizardDialog()
 	return u
 }
 
@@ -77,12 +87,7 @@ func (u *UI) Layout(gtx layout.Context) layout.Dimensions {
 			bg.Add(gtx.Ops)
 			return u.body(gtx)
 		}),
-		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-			if u.m.DialogOpen() != DialogPreview {
-				return layout.Dimensions{}
-			}
-			return u.prev.Layout(gtx, u.th, u.m)
-		}),
+		layout.Expanded(u.dialog),
 	)
 }
 
@@ -168,18 +173,24 @@ func (u *UI) banners(gtx layout.Context) layout.Dimensions {
 		shown = shown[:maxBanners]
 	}
 	ws := make([]layout.Widget, 0, len(shown)+1)
-	for _, b := range shown {
-		b := b
+	for i, b := range shown {
+		i, b := i, b
 		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 			col := fade(u.th.Palette.Fg, 0.4)
 			if b.Kind == BannerWarn {
 				col = warnColor
 			}
 			return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				l := material.Body2(u.th, b.Text)
-				l.TextSize = unit.Sp(10)
-				l.Color = col
-				return l.Layout(gtx)
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						l := material.Body2(u.th, b.Text)
+						l.TextSize = unit.Sp(10)
+						l.Color = col
+						l.WrapPolicy = text.WrapWords
+						return l.Layout(gtx)
+					}),
+					layout.Rigid(u.bannerAction(i, b)),
+				)
 			})
 		})
 	}
@@ -202,22 +213,54 @@ func (u *UI) banners(gtx layout.Context) layout.Dimensions {
 	})
 }
 
+// dialog is the one overlay: whichever modal the model says is open. The
+// wizard owns its preview step, so it wins over the plain plan preview.
+func (u *UI) dialog(gtx layout.Context) layout.Dimensions {
+	switch u.m.DialogOpen() {
+	case DialogPreview:
+		return u.prev.Layout(gtx, u.th, u.m)
+	case DialogWizard:
+		return u.wiz.Layout(gtx, u.th, u.m, u.icons)
+	case DialogEdit:
+		if u.m.RemovalData() != nil {
+			return u.rem.Layout(gtx, u.th, u.m)
+		}
+		return u.edit.Layout(gtx, u.th, u.m)
+	}
+	return layout.Dimensions{}
+}
+
+// bannerAction is the verb on a note — F19's [Rebuild desktop database], which
+// is the SAME model call as the Applications tab's button. The click areas are
+// indexed by banner position so two notes with actions never share a widget.
+func (u *UI) bannerAction(i int, b Banner) layout.Widget {
+	if b.Action == "" {
+		return layout.Spacer{}.Layout
+	}
+	for len(u.bannerClicks) <= i {
+		u.bannerClicks = append(u.bannerClicks, widget.Clickable{})
+	}
+	c := &u.bannerClicks[i]
+	return func(gtx layout.Context) layout.Dimensions {
+		clicked := c.Clicked(gtx)
+		btn := material.Button(u.th, c, b.Action)
+		btn.TextSize = unit.Sp(10)
+		btn.Inset = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}
+		btn.CornerRadius = unit.Dp(4)
+		dims := btn.Layout(gtx)
+		if clicked {
+			_ = u.m.BannerAction(b.Action)
+		}
+		return dims
+	}
+}
+
 // tabBody is the one place that knows which tab draws what.
 func (u *UI) tabBody(gtx layout.Context) layout.Dimensions {
-	switch u.m.Tab() {
-	case TabApps:
-		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.UniformInset(unit.Dp(24)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
-					layout.Rigid(material.H6(u.th, "Applications — coming in phase 7").Layout),
-					layout.Rigid(material.Body2(u.th, "Registering a portable binary, editing an entry and rebuilding the "+
-						"desktop database land in the next phase. The Types tab is fully functional now.").Layout),
-				)
-			})
-		})
-	default:
-		return u.types.Layout(gtx, u.th, u.m, u.icons)
+	if u.m.Tab() == TabApps {
+		return u.apps.Layout(gtx, u.th, u.m, u.icons)
 	}
+	return u.types.Layout(gtx, u.th, u.m, u.icons)
 }
 
 // statusBar is the bottom line. After Apply it quotes the receipt, which is

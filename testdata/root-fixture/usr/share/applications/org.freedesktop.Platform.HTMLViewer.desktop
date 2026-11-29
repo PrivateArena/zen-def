@@ -1,0 +1,11 @@
+# HAND-MADE: no flatpak installs exist on this box (verified: no
+# /var/lib/flatpak/exports, no flatpak binary); shape per the flatpak
+# documentation of the generated entries.
+[Desktop Entry]
+Type=Application
+Name=HTML Viewer (flatpak)
+Exec=flatpak run org.freedesktop.Platform.HTMLViewer//25.08 %u
+TryExec=flatpak
+Icon=org.freedesktop.Platform.HTMLViewer
+MimeType=text/html;
+X-Flatpak=org.freedesktop.Platform.HTMLViewer

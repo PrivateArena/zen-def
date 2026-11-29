@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Hand-dropped Entry
+Comment=Dropped in by hand: the desktop database does not know it yet (F19)
+Exec=/usr/bin/miniapp %F
+MimeType=application/x-handwritten;

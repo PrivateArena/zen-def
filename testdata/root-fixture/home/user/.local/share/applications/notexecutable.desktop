@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Not Executable
+Comment=Its Exec target exists but has no executable bit (ExecNotExecutable witness)
+Exec=/home/user/apps/plainfile
+MimeType=text/richtext;

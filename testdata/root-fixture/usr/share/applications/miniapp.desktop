@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Mini App
+Comment=The one fixture whose binary really exists (inside the rooted tree)
+Exec=/usr/bin/miniapp %F
+Icon=miniapp
+MimeType=text/plain;

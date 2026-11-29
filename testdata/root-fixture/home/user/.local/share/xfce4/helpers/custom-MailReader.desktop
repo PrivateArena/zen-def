@@ -1,0 +1,10 @@
+[Desktop Entry]
+NoDisplay=true
+Version=1.0
+Encoding=UTF-8
+Type=X-XFCE-Helper
+X-XFCE-Category=MailReader
+X-XFCE-CommandsWithParameter=/opt/portables/betterbird/betterbird "%s"
+Icon=betterbird
+Name=Betterbird
+X-XFCE-Commands=/opt/portables/betterbird/betterbird

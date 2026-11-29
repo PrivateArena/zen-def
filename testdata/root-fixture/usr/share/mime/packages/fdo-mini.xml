@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Excerpt of /usr/share/mime/packages/freedesktop.org.xml, cut around the
+     <comment> lines that LoadDescriptions() reads. <alias> and <glob> are
+     kept on purpose: LoadDescriptions() must ignore them (they are already in
+     the flat aliases / globs2 files). Comments without xml:lang are the C
+     locale; the translated ones are what the streaming parser must skip. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="text/plain">
+    <comment>Plain text document</comment>
+    <comment xml:lang="uk">простий текстовий документ</comment>
+    <glob pattern="*.txt"/>
+  </mime-type>
+  <mime-type type="text/html">
+    <comment>HTML document</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.html"/>
+  </mime-type>
+  <mime-type type="application/pdf">
+    <comment>PDF document</comment>
+    <glob pattern="*.pdf"/>
+  </mime-type>
+  <mime-type type="image/apng">
+    <comment>Animated PNG image</comment>
+    <alias type="image/vnd.mozilla.apng"/>
+    <glob pattern="*.png"/>
+  </mime-type>
+  <mime-type type="application/x-ns-proxy-autoconfig">
+    <comment>Proxy Auto-Configuration file</comment>
+    <glob pattern="*.pac"/>
+  </mime-type>
+  <!-- [historical] text/x-c / text/x-conf: see the note in ../types -->
+  <mime-type type="text/x-c">
+    <comment>C source code</comment>
+  </mime-type>
+  <mime-type type="text/x-conf">
+    <comment>Configuration file</comment>
+  </mime-type>
+</mime-info>

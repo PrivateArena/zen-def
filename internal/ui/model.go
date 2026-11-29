@@ -183,6 +183,26 @@ type Model struct {
 	addAssoc   bool
 	alsoShadow bool
 
+	// Phase 7: the Applications tab's own list, selection and detail pane
+	// (§5.5). It is a separate query because "which app?" and "which type?"
+	// are different questions and neither answer should vanish when the user
+	// switches tabs.
+	appQuery  string
+	appRows   []AppRow
+	appSel    int
+	appDetail *AppDetail
+
+	// role is the Common-tasks strip's active role ("" = none). It turns the
+	// single-line assign into a one-preview bundle (PlanSetDefaults).
+	role mime.Role
+	// patchExec is the D9 checkbox: add the role's field code to the local
+	// copy of the entry, because an Exec without %u cannot receive a URL.
+	patchExec bool
+
+	wizard *Wizard  // the register-an-app dialog, nil when closed
+	editor *Editor  // the Edit entry dialog, nil when closed
+	remove *Removal // the Remove local entry dialog, nil when closed
+
 	// Async bookkeeping.
 	claims  map[mime.Type][]string // type → live ids claiming it, consumer order
 	byID    map[string]*desktop.App
@@ -595,6 +615,10 @@ func (m *Model) recalc() {
 	default:
 		m.detail = m.buildDetail(m.rows[m.sel].Type)
 	}
+	// The Applications tab reads the same catalog, so it is rebuilt with it:
+	// after a write, after an async delivery, after a Refresh — one rule, no
+	// stale list.
+	m.recalcApps()
 }
 
 // restore puts the selection back on the type it was on before a rebuild.
@@ -877,13 +901,20 @@ func (m *Model) SetAlsoShadow(on bool) {
 // Replan rebuilds the open plan after an option changed. It is the seam the
 // preview dialog uses; with no plan open it does nothing.
 func (m *Model) Replan() {
-	if m.planSet {
-		switch m.planKind {
-		case planSet:
-			m.BuildPlan()
-		case planUnset:
-			m.UnsetPlan()
-		}
+	if !m.planSet {
+		return
+	}
+	switch m.planKind {
+	case planSet, planRole:
+		m.BuildPlan()
+	case planUnset:
+		m.UnsetPlan()
+	case planWizard:
+		m.BuildWizardPlan()
+	case planEdit:
+		m.BuildEditPlan()
+	case planRemove:
+		m.BuildRemovePlan()
 	}
 }
 
@@ -903,12 +934,23 @@ func (m *Model) BuildPlan() {
 		m.planErr = err
 		return
 	}
-	p, err := mimeapps.PlanSetDefault(m.env, d, m.detail.Type, id, m.options())
+	var p *mimeapps.Plan
+	if m.roleActive() {
+		// The strip is on: one preview for the whole bundle (§5.5).
+		p, err = m.rolePlan(d, id)
+	} else {
+		p, err = mimeapps.PlanSetDefault(m.env, d, m.detail.Type, id, m.options())
+	}
 	if err != nil {
 		m.planErr = err
 		return
 	}
-	m.plan, m.planSet, m.planKind = p, true, planSet
+	// D9: an Exec that cannot receive the argument is the silent failure.
+	m.warnFieldCode(p, id)
+	if m.roleActive() {
+		m.patchExecWarning(p, id)
+	}
+	m.plan, m.planSet, m.planKind = p, true, m.planKindForRole()
 	if p.IsNoop() {
 		// "Already correct" is not a change to confirm: no dialog, no write,
 		// and a status line that says so (D14, and the reason IsNoop exists).
@@ -921,6 +963,9 @@ func (m *Model) BuildPlan() {
 // alreadySet is the IsNoop sentence: the value is there and the file that
 // already says so is named.
 func (m *Model) alreadySet(id string) StatusLine {
+	if m.detail == nil {
+		return StatusLine{Kind: StatusInfo, Text: "Already set that way — nothing to write."}
+	}
 	t := m.detail.Type
 	if val, ok := m.view.ExplicitDefault(t); ok && displayID(val) == id {
 		return StatusLine{Kind: StatusInfo, Text: fmt.Sprintf("%s is already set to %s in %s — nothing to write.",
@@ -953,10 +998,26 @@ func (m *Model) UnsetPlan() {
 	m.status = StatusLine{Kind: StatusInfo, Text: fmt.Sprintf("Remove the %s default from %s.", m.detail.Type, d.Path)}
 }
 
-// CancelPlan closes the preview without writing anything.
+// CancelPlan closes the preview without writing anything. The wizard, the
+// editor and the removal own their dialogs and are closed by their own
+// Cancel button, so cancelling the plan leaves them open.
 func (m *Model) CancelPlan() {
 	m.plan, m.planSet, m.planErr = nil, false, nil
-	m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
+	switch m.planKind {
+	case planWizard, planEdit, planRemove:
+		m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
+	default:
+		m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
+	}
+	m.planKind = planNone
+}
+
+// planKindForRole is the kind BuildPlan just planned as.
+func (m *Model) planKindForRole() planKindT {
+	if m.roleActive() {
+		return planRole
+	}
+	return planSet
 }
 
 // Plan is the open plan, or nil.
@@ -968,12 +1029,24 @@ type Dialog uint8
 
 const (
 	DialogNone Dialog = iota
+	// DialogPreview is the confirmation of an open plan.
 	DialogPreview
+	// DialogWizard is the four-step register-an-app dialog (§5.5).
+	DialogWizard
+	// DialogEdit is the structured entry editor (Q2/Q3) and the removal
+	// confirmation, which share the field set.
+	DialogEdit
 )
 
-// DialogOpen reports which modal the frame should draw.
+// DialogOpen reports which modal the frame should draw. The dialogs are
+// exclusive: the wizard owns its own preview step, so it wins over the plan.
 func (m *Model) DialogOpen() Dialog {
-	if m.plan != nil && !m.plan.IsNoop() {
+	switch {
+	case m.wizard != nil:
+		return DialogWizard
+	case m.editor != nil, m.remove != nil:
+		return DialogEdit
+	case m.plan != nil && !m.plan.IsNoop():
 		return DialogPreview
 	}
 	return DialogNone
@@ -1015,6 +1088,16 @@ const (
 	planNone planKindT = iota
 	planSet
 	planUnset
+	// planRole is the Common-tasks strip: several types, one preview, one
+	// write per file (PlanSetDefaults).
+	planRole
+	// planRebuild regenerates the user mimeinfo.cache (F19).
+	planRebuild
+	// planWizard, planEdit and planRemove are the Applications tab's three
+	// entry operations. Each owns its own dialog, which shows its own text.
+	planWizard
+	planEdit
+	planRemove
 )
 
 // doc loads the registry document the plan edits. Missing is deliberate: a
@@ -1121,14 +1204,10 @@ func (m *Model) Apply() error {
 		m.status = m.alreadySet(m.pickedID())
 		return nil
 	}
-	r, err := mimeapps.Apply(p)
-	m.plan, m.planSet = nil, false
-	m.status = statusFromReceipt(r, err)
-	if err != nil {
-		return err
-	}
-	m.Refresh()
-	return nil
+	// applyPlan is the one write path: the registry plans and the multi-file
+	// entry plans of phase 7 share the receipt, the status line and the
+	// refresh, so an Apply is reported the same way wherever it was started.
+	return m.applyPlan(p)
 }
 
 // statusFromReceipt is the F20/F21/F22 honesty gate: the sentence quotes the
@@ -1226,10 +1305,25 @@ func (m *Model) refreshBanners() {
 		out = append(out, Banner{Kind: BannerWarn,
 			Text: fmt.Sprintf("%d installed .desktop entry(ies) could not be read — they are listed in the Applications tab", n)})
 	}
+	// F19: a hand-dropped .desktop is invisible to every consumer until the
+	// user cache names it. This is the one note with an action, and the action
+	// is the same code the Applications tab's button calls.
+	if note := m.CacheStaleReport(); note != "" {
+		out = append(out, Banner{Kind: BannerWarn, Text: note, Action: "Rebuild desktop database"})
+	}
 	if m.busy {
 		out = append(out, Banner{Kind: BannerNote, Text: "loading installed applications and descriptions…"})
 	}
 	m.banner = out
+}
+
+// BannerAction is the [Rebuild] verb on a note. It is a method, not a widget,
+// so the banner area and the Applications button cannot drift apart.
+func (m *Model) BannerAction(text string) error {
+	if text == "Rebuild desktop database" {
+		return m.BeginRebuild()
+	}
+	return nil
 }
 
 // Banners is the note area's content.

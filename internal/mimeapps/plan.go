@@ -106,6 +106,26 @@ type Warning struct {
 // Type is the type the plan was built for.
 func (p *Plan) Type() mime.Type { return p.typ }
 
+// NewPlan assembles writes the caller produced itself into a Plan.
+//
+// The planners above cover the registry; phase 7's Applications tab also has to
+// write a `.desktop`, regenerate `mimeinfo.cache` and patch `helpers.rc` in the
+// SAME transaction (§5.4's commitment order). Rather than let internal/ui build
+// a []Write and call ApplyAll — which would skip the receipt's "what is in
+// force right now" verification — the module offers this constructor: the plan
+// keeps the Env and the Hints, so Apply still re-merges and reports the outcome
+// (F20, F21, F22) for a multi-file change exactly as for a one-line one.
+//
+// typ is the type the receipt should verify ("" when the change names no
+// single type, e.g. a plain cache rebuild).
+func NewPlan(e xdg.Env, h Hints, typ mime.Type, ws []Write, ops ...Op) *Plan {
+	return &Plan{Writes: ws, Ops: ops, typ: typ, env: e, hints: h}
+}
+
+// AddWarn records a warning the caller found (the plan's own checks cannot see
+// the MIME database or the application catalog).
+func (p *Plan) AddWarn(w Warning) { p.Warnings = append(p.Warnings, w) }
+
 // IsNoop reports whether applying the plan would change nothing on disk. The
 // comparison goes through the document model, so it is a comparison of
 // NORMALISED keys and values: "already correct" produces zero writes and an
