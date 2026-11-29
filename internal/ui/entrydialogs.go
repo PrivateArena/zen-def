@@ -97,7 +97,10 @@ type wizardDialog struct {
 	roles      map[mime.Role]*widget.Bool
 
 	scroll  widget.List
+	wheel   scroller
 	browser pathBrowser
+	// pal is the frame's colour set, handed over once per theme change.
+	pal pal
 }
 
 func newWizardDialog() *wizardDialog {
@@ -110,7 +113,7 @@ func (w *wizardDialog) Layout(gtx layout.Context, th *material.Theme, m *Model, 
 	if dz == nil {
 		return layout.Dimensions{}
 	}
-	dialogScrim(gtx)
+	dialogScrim(gtx, w.pal)
 
 	// The buttons are polled BEFORE the body is laid out: they were drawn in
 	// the previous frame, which is the area Clicked matches against (F33).
@@ -176,7 +179,9 @@ func (w *wizardDialog) content(gtx layout.Context, th *material.Theme, m *Model,
 			gtx.Constraints.Max.Y = minInt(gtx.Constraints.Max.Y, gtx.Dp(unit.Dp(340)))
 			w.scroll.Axis = layout.Vertical
 			lst := material.List(th, &w.scroll)
-			return lst.LayoutWidgets(gtx, ws...)
+			return w.wheel.scroll(gtx, &w.scroll.List, len(ws), m.ScrollSpeed(), func(gtx layout.Context) layout.Dimensions {
+				return lst.LayoutWidgets(gtx, ws...)
+			})
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			macro := op.Record(gtx.Ops)
@@ -250,9 +255,9 @@ func (w *wizardDialog) step1Widgets(gtx layout.Context, th *material.Theme, m *M
 		})
 	}
 	if msg := dz.BinaryProblem; msg != "" {
-		ws = append(ws, noteW(th, warnColor, msg))
+		ws = append(ws, noteW(th, w.pal.warn, msg))
 	} else if dz.BinaryOK {
-		ws = append(ws, noteW(th, okColor, "ok: an executable file"))
+		ws = append(ws, noteW(th, w.pal.ok, "ok: an executable file"))
 	}
 	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -270,10 +275,10 @@ func (w *wizardDialog) step1Widgets(gtx layout.Context, th *material.Theme, m *M
 		})
 	})
 	if dz.IDProblem != "" {
-		ws = append(ws, noteW(th, warnColor, dz.IDProblem))
+		ws = append(ws, noteW(th, w.pal.warn, dz.IDProblem))
 	}
 	if dz.Collision != "" {
-		ws = append(ws, noteW(th, warnColor, dz.Collision))
+		ws = append(ws, noteW(th, w.pal.warn, dz.Collision))
 	}
 	if dz.ExistingUser != "" {
 		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
@@ -357,7 +362,7 @@ func (w *wizardDialog) step2(gtx layout.Context, th *material.Theme, m *Model, i
 		})
 	})
 	if dz.IconNote != "" {
-		ws = append(ws, noteW(th, fade(th.Palette.Fg, 0.3), dz.IconNote))
+		ws = append(ws, noteW(th, w.pal.faded(0.3), dz.IconNote))
 	}
 	return ws
 }
@@ -378,7 +383,7 @@ func (w *wizardDialog) iconRow(gtx layout.Context, th *material.Theme, icons *ic
 				if o, ok := icons.image(path); ok {
 					return imageBox(gtx, o, px)
 				}
-				return iconPlaceholder(gtx, px)
+				return iconPlaceholder(gtx, w.pal, px)
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				l := material.Caption(th, path)
@@ -433,10 +438,10 @@ func (w *wizardDialog) step3(gtx layout.Context, th *material.Theme, m *Model) [
 		})
 	})
 	if note := m.WizardTypeNote(); note != "" {
-		ws = append(ws, noteW(th, fade(th.Palette.Fg, 0.2), note))
+		ws = append(ws, noteW(th, w.pal.faded(0.2), note))
 	}
 	if list := m.WizardTypes(); len(list) > 0 {
-		ws = append(ws, noteW(th, okColor, "writes MimeType="+strings.Join(typeNames(list), ";")+"; and sets this app as the default for all of them ("+m.FieldCode()+")"))
+		ws = append(ws, noteW(th, w.pal.ok, "writes MimeType="+strings.Join(typeNames(list), ";")+"; and sets this app as the default for all of them ("+m.FieldCode()+")"))
 	}
 	return ws
 }
@@ -446,11 +451,11 @@ func (w *wizardDialog) step4(gtx layout.Context, th *material.Theme, m *Model) [
 	dz := m.WizardData()
 	var ws []layout.Widget
 	if dz.PlanText != "" {
-		ws = append(ws, func(gtx layout.Context) layout.Dimensions { return monoBlock(gtx, th, dz.PlanText) })
+		ws = append(ws, func(gtx layout.Context) layout.Dimensions { return monoBlock(gtx, th, w.pal, dz.PlanText) })
 	}
 	for _, wn := range dz.planWarnings() {
 		wn := wn
-		ws = append(ws, func(gtx layout.Context) layout.Dimensions { return warningRow(gtx, th, wn) })
+		ws = append(ws, func(gtx layout.Context) layout.Dimensions { return warningRow(gtx, th, w.pal, wn) })
 	}
 	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -475,7 +480,7 @@ func (w *wizardDialog) step4(gtx layout.Context, th *material.Theme, m *Model) [
 		})
 	}
 	if dz.Err != "" {
-		ws = append(ws, noteW(th, errColor, dz.Err))
+		ws = append(ws, noteW(th, w.pal.err, dz.Err))
 	}
 	return ws
 }
@@ -552,6 +557,8 @@ type editorDialog struct {
 	save   widget.Clickable
 	cancel widget.Clickable
 	scroll widget.List
+	wheel  scroller
+	pal    pal
 }
 
 // Layout draws the structured editor.
@@ -560,7 +567,7 @@ func (e *editorDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 	if ed == nil {
 		return layout.Dimensions{}
 	}
-	dialogScrim(gtx)
+	dialogScrim(gtx, e.pal)
 	if e.cancel.Clicked(gtx) {
 		m.EditorCancel()
 		return layout.Dimensions{}
@@ -578,12 +585,12 @@ func (e *editorDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 				return layout.UniformInset(unit.Dp(4)).Layout(gtx,
 					material.H6(th, "Edit entry — "+ed.ID).Layout)
 			})
-			ws = append(ws, noteW(th, fade(th.Palette.Fg, 0.25), "Writes "+ed.Source+" ("+ed.Kind+"). Every key the form has no field for is carried over verbatim; system directories are never written."))
+			ws = append(ws, noteW(th, e.pal.faded(0.25), "Writes "+ed.Source+" ("+ed.Kind+"). Every key the form has no field for is carried over verbatim; system directories are never written."))
 			if len(ed.Kept) > 0 {
-				ws = append(ws, noteW(th, fade(th.Palette.Fg, 0.4), "kept untouched: "+strings.Join(ed.Kept, " ")))
+				ws = append(ws, noteW(th, e.pal.faded(0.4), "kept untouched: "+strings.Join(ed.Kept, " ")))
 			}
 			if ed.Warning != "" {
-				ws = append(ws, noteW(th, errColor, ed.Warning))
+				ws = append(ws, noteW(th, e.pal.err, ed.Warning))
 			}
 			for _, f := range []struct {
 				label, value, hint, key string
@@ -630,10 +637,10 @@ func (e *editorDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 				})
 			}
 			if ed.PlanText != "" {
-				ws = append(ws, func(gtx layout.Context) layout.Dimensions { return monoBlock(gtx, th, ed.PlanText) })
+				ws = append(ws, func(gtx layout.Context) layout.Dimensions { return monoBlock(gtx, th, e.pal, ed.PlanText) })
 			}
 			if ed.Err != "" {
-				ws = append(ws, noteW(th, errColor, ed.Err))
+				ws = append(ws, noteW(th, e.pal.err, ed.Err))
 			}
 			ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 				return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -657,7 +664,7 @@ func (e *editorDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 							b.Inset = layout.UniformInset(unit.Dp(10))
 							if ed.Err != "" {
 								b.Background = mix(th.Palette.Bg, th.Palette.Fg, 0.08)
-								b.Color = fade(th.Palette.Fg, 0.6)
+								b.Color = e.pal.faded(0.6)
 							}
 							return b.Layout(gtx)
 						}),
@@ -665,8 +672,11 @@ func (e *editorDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 				})
 			})
 			e.scroll.Axis = layout.Vertical
+			lst := material.List(th, &e.scroll)
 			return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return material.List(th, &e.scroll).LayoutWidgets(gtx, ws...)
+				return e.wheel.scroll(gtx, &e.scroll.List, len(ws), m.ScrollSpeed(), func(gtx layout.Context) layout.Dimensions {
+					return lst.LayoutWidgets(gtx, ws...)
+				})
 			})
 		})
 	})
@@ -677,6 +687,8 @@ type removeDialog struct {
 	yes    widget.Clickable
 	no     widget.Clickable
 	scroll widget.List
+	wheel  scroller
+	pal    pal
 }
 
 // Layout draws the removal confirmation, including the dangling defaults.
@@ -685,7 +697,7 @@ func (r *removeDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 	if rm == nil {
 		return layout.Dimensions{}
 	}
-	dialogScrim(gtx)
+	dialogScrim(gtx, r.pal)
 	if r.no.Clicked(gtx) {
 		m.RemovalCancel()
 		return layout.Dimensions{}
@@ -706,9 +718,9 @@ func (r *removeDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 				return layout.UniformInset(unit.Dp(4)).Layout(gtx,
 					material.H6(th, "Remove "+rm.ID).Layout)
 			})
-			ws = append(ws, noteW(th, fade(th.Palette.Fg, 0.25), "Only the entry in YOUR applications directory is deleted; the system entry with the same id, if any, stays and becomes visible again."))
+			ws = append(ws, noteW(th, r.pal.faded(0.25), "Only the entry in YOUR applications directory is deleted; the system entry with the same id, if any, stays and becomes visible again."))
 			if len(rm.Dangling) > 0 {
-				ws = append(ws, noteW(th, warnColor, "These [Default Applications] lines name the entry being removed: "+strings.Join(typeNames(rm.Dangling), ", ")))
+				ws = append(ws, noteW(th, r.pal.warn, "These [Default Applications] lines name the entry being removed: "+strings.Join(typeNames(rm.Dangling), ", ")))
 				ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 					return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						dims := syncCheck(gtx, th, &r.unset, "Unset those defaults in the same plan (otherwise they dangle and GLib silently opens something else, F20)",
@@ -718,10 +730,10 @@ func (r *removeDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 				})
 			}
 			if rm.PlanText != "" {
-				ws = append(ws, func(gtx layout.Context) layout.Dimensions { return monoBlock(gtx, th, rm.PlanText) })
+				ws = append(ws, func(gtx layout.Context) layout.Dimensions { return monoBlock(gtx, th, r.pal, rm.PlanText) })
 			}
 			if rm.Err != "" {
-				ws = append(ws, noteW(th, errColor, rm.Err))
+				ws = append(ws, noteW(th, r.pal.err, rm.Err))
 			}
 			ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 				return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -760,8 +772,11 @@ func (r *removeDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 				})
 			})
 			r.scroll.Axis = layout.Vertical
+			lst := material.List(th, &r.scroll)
 			return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return material.List(th, &r.scroll).LayoutWidgets(gtx, ws...)
+				return r.wheel.scroll(gtx, &r.scroll.List, len(ws), m.ScrollSpeed(), func(gtx layout.Context) layout.Dimensions {
+					return lst.LayoutWidgets(gtx, ws...)
+				})
 			})
 		})
 	})
@@ -778,9 +793,9 @@ func iconField(dz *Wizard) string {
 	return ""
 }
 
-func dialogScrim(gtx layout.Context) {
+func dialogScrim(gtx layout.Context, p pal) {
 	st := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
-	paint.ColorOp{Color: scrim}.Add(gtx.Ops)
+	paint.ColorOp{Color: p.scrim}.Add(gtx.Ops)
 	paint.PaintOp{}.Add(gtx.Ops)
 	st.Pop()
 }
@@ -789,7 +804,7 @@ func captionW(th *material.Theme, s string) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		l := material.Caption(th, s)
 		l.TextSize = unit.Sp(10)
-		l.Color = fade(th.Palette.Fg, 0.4)
+		l.Color = mix(th.Palette.Fg, th.Palette.Bg, 0.4)
 		return l.Layout(gtx)
 	}
 }
@@ -810,8 +825,8 @@ func typeNames(ts []mime.Type) []string { return toStrings(ts) }
 func minInt(a, b int) int { return min(a, b) }
 
 // iconPlaceholder is the square drawn when a candidate has no readable raster.
-func iconPlaceholder(gtx layout.Context, px int) layout.Dimensions {
+func iconPlaceholder(gtx layout.Context, p pal, px int) layout.Dimensions {
 	box := image.Pt(px, px)
-	paintRect(gtx, box, color.NRGBA{R: 0xdd, G: 0xdd, B: 0xdd, A: 0xff})
+	paintRect(gtx, box, p.plate)
 	return layout.Dimensions{Size: box}
 }

@@ -64,6 +64,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// Which settings file is in charge, and what the desktop said about light
+	// and dark: said once, to stderr, because a search across three locations
+	// that prints nothing is a mystery the user has to debug.
+	for _, note := range model.SettingsNotes() {
+		fmt.Fprintln(os.Stderr, "zen-def:", note)
+	}
 
 	w := new(app.Window)
 	// The size and the title are hints; the DPI comes from the window manager

@@ -1,0 +1,174 @@
+package ui
+
+// The user's own settings, and the three decisions taken from them.
+//
+// Like the rest of the non-pixel files this one imports nothing from gioui.org:
+// the zoom is a number here and the frame loop is the only place that turns it
+// into a Metric; the theme is a bool here and the only place that turns it into
+// colours is appearance.go; the wheel multiplier is a number here and scroll.go
+// spends it. That is what makes all three testable without a window.
+
+import (
+	"zen-def/internal/config"
+	"zen-def/internal/xdg"
+)
+
+// settings is the Model's copy of the settings file plus what the desktop
+// said for itself.
+type settings struct {
+	cfg config.Config
+	// where is the file a change is written back to — the one that was read,
+	// or the one the search order says should hold it.
+	where config.Location
+	// sysColour is xdg.Env.ColourScheme(): xdg.ColourDark, xdg.ColourLight,
+	// or "" when no readable desktop setting answers the question.
+	sysColour string
+}
+
+// SettingsNotes is what the settings load has to say for itself: the file that
+// was used, or the values that had to be repaired. main prints these to stderr
+// once — a multi-path settings search that prints nothing is magic (skill:
+// portable-design, "Discovery & Transparency").
+func (m *Model) SettingsNotes() []string { return m.setNotes }
+
+// Zoom is the factor the frame multiplies the window's pixels-per-dp by.
+func (m *Model) Zoom() float64 { return m.set.cfg.Zoom }
+
+// ScrollSpeed is the wheel multiplier for every list in the window.
+func (m *Model) ScrollSpeed() float64 { return m.set.cfg.ScrollSpeed }
+
+// ColourScheme is the desktop's own answer ("" when it keeps it somewhere
+// zen-def will not look, which is a hint and not an error).
+func (m *Model) ColourScheme() string { return m.set.sysColour }
+
+// Dark is the whole theming decision: an explicit setting wins, and "auto"
+// follows the desktop's settings file.
+func (m *Model) Dark() bool {
+	switch m.set.cfg.Theme {
+	case config.ThemeDark:
+		return true
+	case config.ThemeLight:
+		return false
+	default:
+		return m.set.sysColour == xdg.ColourDark
+	}
+}
+
+// SettingsPath is the file a settings change is written to.
+func (m *Model) SettingsPath() string { return m.set.where.Path }
+
+// StepZoom is Ctrl+= / Ctrl+-: one configured step, saved, and said out loud.
+// The bool says whether anything moved, which is what the tests assert and
+// what a future "zoom is back to the desktop size, so forget the status line"
+// would need.
+func (m *Model) StepZoom(dir int) bool {
+	if !m.set.cfg.StepZoom(dir) {
+		if m.set.cfg.AtZoomEdge(dir) {
+			m.status = StatusLine{Kind: StatusInfo, Text: "Text size " + m.set.cfg.Percent() +
+				" is as " + edgeWord(dir) + " as zen-def goes"}
+		}
+		return false
+	}
+	m.announceZoom()
+	return true
+}
+
+// edgeWord is the adjective for the end of the range the user just hit.
+func edgeWord(dir int) string {
+	if dir < 0 {
+		return "small"
+	}
+	return "big"
+}
+
+// ResetZoom is Ctrl+0 — back to the size the window manager asked for.
+func (m *Model) ResetZoom() bool {
+	if !m.set.cfg.ResetZoom() {
+		if m.set.cfg.Zoom == config.ZoomDefault {
+			m.status = StatusLine{Kind: StatusInfo, Text: "Text size " + m.set.cfg.Percent() +
+				" is already the size the desktop asked for"}
+		}
+		return false
+	}
+	m.announceZoom()
+	return true
+}
+
+// announceZoom writes the status line and the file. A zoom that was not
+// persisted says so: a user who zooms once and never thinks about it again
+// should learn now that the file could not be written, not later.
+func (m *Model) announceZoom() {
+	m.status = StatusLine{Kind: StatusInfo, Text: "Text size " + m.set.cfg.Percent() +
+		" (Ctrl+= larger, Ctrl+- smaller, Ctrl+0 the desktop size)" + m.saveSettings()}
+}
+
+// saveSettings writes the settings file and returns the sentence about it, ""
+// when the write succeeded.
+func (m *Model) saveSettings() string {
+	if err := config.Save(m.set.where, m.set.cfg); err != nil {
+		return " — not saved: " + err.Error()
+	}
+	return ""
+}
+
+// zoomKeyNames is every key the frame registers a Ctrl chord for. It lives
+// next to the mapping rather than in the Gio file so a test can insist the two
+// agree: a name the model acts on but the frame never asks for is a key that
+// does nothing, and that is the kind of bug a user calls "the shortcut is
+// broken". The names are the characters the keyboard reports (XKB keysyms).
+var zoomKeyNames = []string{"=", "+", "-", "_", "0"}
+
+// zoomShortcut is the whole keyboard mapping: which key name means which step.
+//
+// Every binding has two spellings because a real keyboard reports the SHIFTED
+// name for a shifted key: Ctrl++ is Ctrl+Shift+= on a US layout and Ctrl+Shift++
+// elsewhere, and Ctrl+_ is Ctrl+Shift+- on US.
+func zoomShortcut(name string) (dir int, reset bool) {
+	switch name {
+	case "+", "=":
+		return +1, false
+	case "-", "_":
+		return -1, false
+	case "0":
+		return 0, true
+	}
+	return 0, false
+}
+
+// probeColourScheme re-reads the desktop's own answer. Called at startup and on
+// Refresh — zen-def runs no portal client and starts no timer, so a live switch
+// of the desktop theme is picked up by the next Refresh rather than instantly.
+func (m *Model) probeColourScheme() {
+	m.set.sysColour = m.env.ColourScheme()
+}
+
+// loadSettings reads the settings file once, at startup, and keeps the notes
+// for main to print. A value the user edited by hand while zen-def was running
+// is not chased: the file is read on startup and written on change.
+func (m *Model) loadSettings() {
+	cfg, notes, where := config.Load(m.env)
+	m.set.cfg, m.set.where = cfg, where
+	said := "settings loaded from " + where.String()
+	if !where.Found {
+		said = "no settings file yet; a settings change would be written to " + where.Path
+	}
+	m.setNotes = append([]string{said}, notes...)
+
+	m.probeColourScheme()
+	switch c := m.set.sysColour; {
+	case c != "":
+		seen := "light"
+		if m.Dark() {
+			seen = "dark"
+		}
+		m.setNotes = append(m.setNotes,
+			"the desktop's own settings say "+c+", and theme = "+cfg.Theme+" makes the window "+seen)
+	case cfg.Theme == config.ThemeAuto:
+		// The honest failure of "follow the system": a desktop that keeps the
+		// answer in a database zen-def will not read gets the light window, and
+		// says which file to fix.
+		m.setNotes = append(m.setNotes,
+			"nothing readable says whether the desktop is dark, so the window is light: "+
+				"write \"theme\": \"dark\" in "+where.Path+" to say so")
+	}
+}

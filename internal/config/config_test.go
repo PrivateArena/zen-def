@@ -1,0 +1,262 @@
+package config
+
+// The settings file, tested as data: every assertion reads a value this
+// package produced, and nothing needs a window, a display or the real $HOME.
+// The two directories that cannot be moved by a test — the executable's and the
+// working one — are injected, which is the whole reason load takes them.
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"zen-def/internal/xdg"
+)
+
+// unrootedEnv is an environment with a real-looking $HOME and no ZENDEF_ROOT,
+// so the search order is the one a user gets.
+func unrootedEnv() xdg.Env {
+	return xdg.FromEnvLookup(func(string) string { return "" }, "/home/user", nil)
+}
+
+// rootedEnv is the fixture shape: every path the Env hands out sits under root.
+func rootedEnv(root string) xdg.Env {
+	e := unrootedEnv()
+	e.Root = root
+	return e
+}
+
+func TestSearchOrderIsBinaryThenWorkingThenUser(t *testing.T) {
+	bin := t.TempDir()
+	wd := t.TempDir()
+	got := searchPaths(unrootedEnv(), bin, wd)
+	wantLayers := []Layer{LayerBinary, LayerCWD, LayerUser}
+	if len(got) != len(wantLayers) {
+		t.Fatalf("%d candidates, want %d: %v", len(got), len(wantLayers), got)
+	}
+	for i, l := range wantLayers {
+		if got[i].Layer != l {
+			t.Errorf("candidate %d is %s, want %s", i, got[i].Layer, l)
+		}
+		if filepath.Base(got[i].Path) != "config.json" {
+			t.Errorf("candidate %d is %q, want a config.json", i, got[i].Path)
+		}
+	}
+	if !strings.HasPrefix(got[0].Path, bin) {
+		t.Errorf("the binary directory must win: %q not under %q", got[0].Path, bin)
+	}
+	if last := got[2].Path; !strings.HasSuffix(last, filepath.Join("zen-def", "config.json")) {
+		t.Errorf("the user candidate is %q, want …/zen-def/config.json", last)
+	}
+}
+
+func TestPortableLockKeepsTheSearchInsideTheFolder(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "portable.dat"), []byte("zen-def\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := searchPaths(unrootedEnv(), bin, t.TempDir())
+	for _, l := range got {
+		if l.Layer == LayerUser {
+			t.Fatalf("a portable suite offered %s (%s); portable.dat must end the search", l.Layer, l.Path)
+		}
+	}
+}
+
+func TestSameFolderIsOfferedOnce(t *testing.T) {
+	// `go run` lands in a temp dir, but `./zen-def` from the project root makes
+	// the binary directory and the working directory the same place.
+	got := searchPaths(unrootedEnv(), "/same", "/same")
+	for _, l := range got[1:] {
+		if l.Path == got[0].Path {
+			t.Fatalf("%q listed twice: %v", l.Path, got)
+		}
+	}
+}
+
+func TestARootedEnvSeesOnlyItsOwnTree(t *testing.T) {
+	root := t.TempDir()
+	got := searchPaths(rootedEnv(root), t.TempDir(), t.TempDir())
+	if len(got) != 1 {
+		t.Fatalf("%d candidates (%v), want the rooted one only", len(got), got)
+	}
+	if !strings.HasPrefix(got[0].Path, root) {
+		t.Errorf("%q escapes the fixture root %q", got[0].Path, root)
+	}
+	if !strings.Contains(got[0].Path, filepath.Join("home", "user", ".config")) {
+		t.Errorf("%q is not where the fixture's XDG_CONFIG_HOME is", got[0].Path)
+	}
+}
+
+func TestLoadTakesTheFirstFileThatExists(t *testing.T) {
+	bin, wd := t.TempDir(), t.TempDir()
+	e := unrootedEnv()
+	write(t, filepath.Join(wd, "config.json"), `{"zoom": 1.4, "scroll_speed": 6, "theme": "dark"}`)
+
+	cfg, notes, where := LoadFrom(e, bin, wd)
+	if !where.Found || where.Layer != LayerCWD {
+		t.Fatalf("loaded from %s, want the working directory", where)
+	}
+	if cfg.Zoom != 1.4 || cfg.ScrollSpeed != 6 || cfg.Theme != ThemeDark {
+		t.Errorf("got %+v, want the file's own values", cfg)
+	}
+	if len(notes) != 0 {
+		t.Errorf("a clean file should need no notes, got %v", notes)
+	}
+	// The binary directory still wins when it has a file.
+	write(t, filepath.Join(bin, "config.json"), `{"theme": "light"}`)
+	cfg, _, where = LoadFrom(e, bin, wd)
+	if where.Layer != LayerBinary || cfg.Theme != ThemeLight || cfg.Zoom != ZoomDefault {
+		t.Fatalf("binary directory must win, and absent keys keep their default: %+v %s", cfg, where)
+	}
+	if cfg.ScrollSpeed != ScrollSpeedDefault {
+		t.Errorf("an omitted scroll_speed = %v, want the default %v", cfg.ScrollSpeed, ScrollSpeedDefault)
+	}
+}
+
+func TestLoadRepairsAndSaysSo(t *testing.T) {
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, "config.json"), `{"zoom": 40, "scroll_speed": -3, "theme": "midnight"}`)
+	cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
+	if cfg.Zoom != ZoomMax || cfg.ScrollSpeed != ScrollSpeedMin || cfg.Theme != ThemeAuto {
+		t.Errorf("not clamped into range: %+v", cfg)
+	}
+	if len(notes) != 3 {
+		t.Fatalf("%d notes (%v), want one per repaired value", len(notes), notes)
+	}
+}
+
+func TestBrokenJSONIsANoteNotACrash(t *testing.T) {
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, "config.json"), `{"zoom": 1.2,`)
+	cfg, notes, where := LoadFrom(unrootedEnv(), bin, t.TempDir())
+	if cfg != Default() {
+		t.Errorf("a file that does not parse changed the settings: %+v", cfg)
+	}
+	if !where.Found {
+		t.Error("the broken file should still be the file we tell the user about")
+	}
+	if len(notes) == 0 || !strings.Contains(notes[0], "not valid JSON") {
+		t.Fatalf("no note about the parse failure: %v", notes)
+	}
+}
+
+func TestEmptyFileIsTheDefaultsQuietly(t *testing.T) {
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, "config.json"), "   \n")
+	cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
+	if cfg != Default() {
+		t.Errorf("an empty file changed the settings: %+v", cfg)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "empty") {
+		t.Fatalf("notes = %v, want the one sentence about an empty file", notes)
+	}
+}
+
+func TestStepZoomStaysOnRoundNumbersAndStopsAtTheEnds(t *testing.T) {
+	c := Default()
+	for i := 0; i < 40; i++ {
+		c.StepZoom(+1)
+	}
+	if c.Zoom != ZoomMax {
+		t.Errorf("after 40 steps up, zoom = %v, want the ceiling %v", c.Zoom, ZoomMax)
+	}
+	if !c.AtZoomEdge(+1) || c.AtZoomEdge(-1) {
+		t.Errorf("AtZoomEdge at the ceiling = %v/%v, want true/false",
+			c.AtZoomEdge(+1), c.AtZoomEdge(-1))
+	}
+	for i := 0; i < 60; i++ {
+		c.StepZoom(-1)
+	}
+	if c.Zoom != ZoomMin {
+		t.Errorf("after 60 steps down, zoom = %v, want the floor %v", c.Zoom, ZoomMin)
+	}
+	if !c.AtZoomEdge(-1) || c.AtZoomEdge(+1) {
+		t.Errorf("AtZoomEdge at the floor = %v/%v, want true/false",
+			c.AtZoomEdge(-1), c.AtZoomEdge(+1))
+	}
+	c = Default()
+	if !c.StepZoom(+1) || c.Zoom != 1.1 {
+		t.Errorf("one step up from 1.0 = %v, want 1.1 (and drift into 1.7000000000000002)", c.Zoom)
+	}
+	if c.StepZoom(0) {
+		t.Error("step 0 reported a move")
+	}
+	if !c.ResetZoom() || c.Zoom != ZoomDefault {
+		t.Errorf("Ctrl+0 gave %v, want %v", c.Zoom, ZoomDefault)
+	}
+	if c.ResetZoom() {
+		t.Error("a reset of the default size reported a change")
+	}
+}
+
+func TestPercentIsWhatTheUserReads(t *testing.T) {
+	c := Default()
+	c.Zoom = 1.1
+	if got := c.Percent(); got != "110%" {
+		t.Errorf("Percent() = %q, want 110%%", got)
+	}
+}
+
+func TestSaveRoundTripsIntoTheFileItCameFrom(t *testing.T) {
+	dir := t.TempDir()
+	loc := Location{Path: filepath.Join(dir, "config.json"), Layer: LayerBinary}
+	in := Config{Zoom: 1.3, ScrollSpeed: 5, Theme: ThemeDark}
+	if err := Save(loc, in); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	raw, err := os.ReadFile(loc.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"scroll_speed": 5`) {
+		t.Errorf("the file does not name the setting the way the user would write it:\n%s", raw)
+	}
+	if _, err := os.Stat(loc.Path + ".tmp"); err == nil {
+		t.Error("the temp file survived the write")
+	}
+	cfg, notes, where := LoadFrom(unrootedEnv(), dir, t.TempDir())
+	if !where.Found || cfg != in {
+		t.Fatalf("round trip gave %+v from %s", cfg, where)
+	}
+	if len(notes) != 0 {
+		t.Errorf("round trip needs no notes, got %v", notes)
+	}
+}
+
+func TestSaveWalksDownFromTheFirstCandidateUntilOneIsWritable(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "readonly", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wd := t.TempDir()
+	if err := os.Chmod(bin, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(bin, 0o755) })
+
+	_, _, where := LoadFrom(unrootedEnv(), bin, wd)
+	if where.Found {
+		t.Fatal("nothing exists yet, so nothing should be reported as found")
+	}
+	if !strings.HasPrefix(where.Path, wd) {
+		t.Errorf("write target %q, want the writable working directory %q", where.Path, wd)
+	}
+}
+
+func TestNothingToWriteToIsAnErrorNotAPanic(t *testing.T) {
+	if err := Save(Location{}, Default()); err == nil {
+		t.Fatal("Save with no path succeeded")
+	}
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

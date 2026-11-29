@@ -34,6 +34,9 @@ type iconCache struct {
 	failed map[string]bool
 	order  []string
 	max    int
+	// pal is the frame's colour set: the plate behind an icon has to be a
+	// different grey in a dark window, and it is decided once per theme here.
+	pal pal
 }
 
 // iconCacheSize is the cap from the plan (§5.5 "LRU-ish cache capped (say 300 images)").
@@ -109,7 +112,7 @@ func (c *iconCache) icon(gtx layout.Context, th *material.Theme, m *Model, id st
 		// No app to wear: an empty plate. A letter badge for the empty string
 		// used to print "?", which read as a bug in the row's data rather
 		// than as "nothing is the default here" (phase 6's live-run note).
-		return emptyBox(gtx, px)
+		return c.emptyBox(gtx, px)
 	}
 	_, path := m.IconFor(id, px)
 	if o, ok := c.image(path); ok {
@@ -119,10 +122,10 @@ func (c *iconCache) icon(gtx layout.Context, th *material.Theme, m *Model, id st
 }
 
 // emptyBox is the neutral square for a row with no app behind it.
-func emptyBox(gtx layout.Context, px int) layout.Dimensions {
+func (c *iconCache) emptyBox(gtx layout.Context, px int) layout.Dimensions {
 	box := image.Pt(px, px)
 	st := clip.UniformRRect(image.Rectangle{Max: box}, px/4).Push(gtx.Ops)
-	paint.ColorOp{Color: color.NRGBA{R: 0xee, G: 0xee, B: 0xee, A: 0xff}}.Add(gtx.Ops)
+	paint.ColorOp{Color: c.pal.card}.Add(gtx.Ops)
 	paint.PaintOp{}.Add(gtx.Ops)
 	st.Pop()
 	return layout.Dimensions{Size: box}

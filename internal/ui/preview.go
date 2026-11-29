@@ -31,7 +31,10 @@ type preview struct {
 	shadow    widget.Bool
 	patchExec widget.Bool // D9: add the URL field code to the local entry
 	scroll    widget.List
-	seen      bool
+	// pal is the frame's colour set; wheel spends the wheel multiplier.
+	pal   pal
+	wheel scroller
+	seen  bool
 }
 
 // Layout draws the scrim and the card. Called only while the model reports
@@ -43,7 +46,7 @@ func (p *preview) Layout(gtx layout.Context, th *material.Theme, m *Model) layou
 	}
 	size := gtx.Constraints.Max
 	st := clip.Rect{Max: size}.Push(gtx.Ops)
-	paint.ColorOp{Color: scrim}.Add(gtx.Ops)
+	paint.ColorOp{Color: p.pal.scrim}.Add(gtx.Ops)
 	paint.PaintOp{}.Add(gtx.Ops)
 	st.Pop()
 
@@ -86,7 +89,7 @@ func (p *preview) content(gtx layout.Context, th *material.Theme, m *Model) layo
 			return l.Layout(gtx)
 		},
 		func(gtx layout.Context) layout.Dimensions {
-			return monoBlock(gtx, th, pl.Preview())
+			return monoBlock(gtx, th, p.pal, pl.Preview())
 		},
 	}
 	if len(pl.Warnings) > 0 {
@@ -94,7 +97,7 @@ func (p *preview) content(gtx layout.Context, th *material.Theme, m *Model) layo
 		for _, w := range pl.Warnings {
 			w := w
 			ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-				return warningRow(gtx, th, w)
+				return warningRow(gtx, th, p.pal, w)
 			})
 		}
 	}
@@ -143,7 +146,9 @@ func (p *preview) content(gtx layout.Context, th *material.Theme, m *Model) layo
 
 	return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		lst := material.List(th, &p.scroll)
-		return lst.LayoutWidgets(gtx, ws...)
+		return p.wheel.scroll(gtx, &p.scroll.List, len(ws), m.ScrollSpeed(), func(gtx layout.Context) layout.Dimensions {
+			return lst.LayoutWidgets(gtx, ws...)
+		})
 	})
 }
 
@@ -184,20 +189,20 @@ func (p *preview) buttons(gtx layout.Context, th *material.Theme, m *Model) layo
 
 // warningRow prints one plan warning verbatim, plus the checkbox hint when
 // the plan says this tool could fix it.
-func warningRow(gtx layout.Context, th *material.Theme, w mimeapps.Warning) layout.Dimensions {
+func warningRow(gtx layout.Context, th *material.Theme, p pal, w mimeapps.Warning) layout.Dimensions {
 	txt := w.Msg
 	if w.Fixable {
 		txt += " — an option above can fix this"
 	}
 	l := material.Body2(th, strings.TrimSpace(txt))
 	l.TextSize = unit.Sp(11)
-	l.Color = warnColor
+	l.Color = p.warn
 	return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, l.Layout)
 }
 
 // monoBlock is the verbatim preview text on a plate, so it reads as the file
 // and not as prose.
-func monoBlock(gtx layout.Context, th *material.Theme, text string) layout.Dimensions {
+func monoBlock(gtx layout.Context, th *material.Theme, p pal, text string) layout.Dimensions {
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	ws := make([]layout.Widget, 0, len(lines))
 	for _, ln := range lines {
@@ -206,7 +211,7 @@ func monoBlock(gtx layout.Context, th *material.Theme, text string) layout.Dimen
 			l := material.Body2(th, ln)
 			l.TextSize = unit.Sp(11)
 			if strings.HasPrefix(ln, "  ") {
-				l.Color = mix(th.Palette.Fg, okColor, 0.25)
+				l.Color = mix(th.Palette.Fg, p.ok, 0.25)
 			}
 			return l.Layout(gtx)
 		})

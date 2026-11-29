@@ -86,6 +86,48 @@ it does not launch a file manager, because the program never launches anything.
 when it wins, and offers a per-change checkbox, *off by default*, to write the
 same line there too. It never writes it quietly, and never deletes it.
 
+### Text size, wheel speed, and dark mode (`config.json`)
+
+Three things the desktop knows better than the program: how big the text
+should be, how far a wheel click should travel, and whether the room is dark.
+All three are settings in `internal/config`, one JSON object with three keys:
+
+```json
+{
+  "zoom": 1,
+  "scroll_speed": 4,
+  "theme": "auto"
+}
+```
+
+* **`zoom`** multiplies the pixels-per-dp the window manager reported, so text
+  *and* the boxes around it scale together — a browser zoom, not a font-size
+  bump. Range 0.7–2.4, one step is 0.1.
+  **`Ctrl`+`=`** (or `Ctrl`+`+`) bigger, **`Ctrl`+`-`** smaller, **`Ctrl`+`0`**
+  back to the size the desktop asked for. The status line says where you are,
+  and the new value is written to the settings file immediately, so a window
+  you open tomorrow is the size you left.
+* **`scroll_speed`** multiplies the wheel's distance. Gio's own step is 10
+  pixels per notch on X11 — less than one row of the app list — so the default
+  is 4, roughly a row per click. Range 1–12. The extra distance is applied
+  after the list has laid itself out and is capped at what is left to scroll,
+  which is what keeps a fast wheel from bouncing at the ends.
+* **`theme`** is `auto`, `light` or `dark`. `auto` reads the desktop's own
+  settings *file* — KDE's `kdeglobals` colour table, GTK's
+  `gtk-application-prefer-dark-theme` and theme name, Xfce's
+  `ApplicationPreferDarkTheme`, then `$GTK_THEME` — and says on stderr which
+  answer it got. An explicit value outranks the desktop.
+
+The file is looked for in the portable order: next to the executable, then the
+working directory (which is the repository root when you run
+`go run ./cmd/zen-def`), then `$XDG_CONFIG_HOME/zen-def/`. A `portable.dat`
+next to the executable stops the search there, so a suite on a USB stick never
+leaves settings in `$HOME`. Whichever file was read is the one a change is
+written back to; when there was none, the first writable location gets it.
+Every path searched, and the theme verdict, is printed to stderr at startup.
+Under `ZENDEF_ROOT` (the fixture mode) only the rooted path is read, so a demo
+tree never picks up, or writes, your real settings.
+
 ### What zen-def deliberately does not do
 
 * **No subprocesses.** Nothing in the program runs `gio`, `xdg-mime`, `zenity`
@@ -97,6 +139,12 @@ same line there too. It never writes it quietly, and never deletes it.
 * No launching of applications, no "Open With" replacement, no undo journal,
   no watching for external edits (a plan whose file changed underneath it is
   refused instead, and says which file).
+* No portal client and no D-Bus (rejected in the plan: *we are not a portal*).
+  `theme: auto` therefore reads plain-text settings files, and a desktop that
+  keeps its colour scheme only in a binary database (GNOME's dconf) stays
+  unreadable: zen-def then says so on stderr and starts light. Writing
+  `"theme": "dark"` is the answer, and `Rebuild`/`Refresh` re-reads the files
+  after you change the desktop theme — nothing watches for the change.
 * `.desktop` files are **semantically**, not byte-wise, preserved (key order
   and list terminators are normalised); the byte-exactness promise belongs to
   `mimeapps.list`, which is a human-edited file. An entry whose groups
@@ -166,17 +214,26 @@ visibility of an entry with an unreachable `Exec` (F20).
 
 ```
 cmd/zen-def/        the window's entry point
-internal/xdg/       $XDG_* · layer order · locale · ZENDEF_ROOT
+internal/xdg/       $XDG_* · layer order · locale · ZENDEF_ROOT · ColourScheme()
+internal/config/    the settings file · its search order · its ranges
 internal/mime/      the type universe · globs · sniff · roles
 internal/desktop/   .desktop parsing and rendering · mimeinfo.cache · icons
-internal/mimeapps/  the registry document · the plans · the ONLY file writer
+internal/mimeapps/  the registry document · the plans · the registry's file writer
 internal/ui/        all state and all Gio: model.go (types tab),
-                    appmodel.go + entryops.go (decisions, no gioui),
-                    types.go apps.go pathbrowser.go entrydialogs.go
-                    preview.go icons.go (pixels only)
+                    appmodel.go + entryops.go + settings.go (decisions, no gioui),
+                    appearance.go (colour, no gioui), layout.go (the frame,
+                    zoom and theme sync), scroll.go (wheel multiplier),
+                    keys.go (Ctrl +/-/0), types.go apps.go pathbrowser.go
+                    entrydialogs.go preview.go icons.go (pixels)
 testdata/           fixtures, goldens, and root-fixture/ (a whole fake box)
 packaging/          zen-def.desktop (passes desktop-file-validate) + zen-def.svg
+config.json         this checkout's settings: zoom, scroll_speed, theme
 ```
+
+Two files may write to disk, and the gate names both: `internal/mimeapps/apply.go`
+writes your registry (one atomic write, one ordering rule, one receipt) and
+`internal/config/config.go` writes zen-def's own settings, which are not part
+of that document and must not pretend to be.
 
 Writes are ordered by increasing commitment — `.desktop` → `mimeinfo.cache` →
 `mimeapps.list` → `helpers.rc` — so a failure part-way through leaves a state

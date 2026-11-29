@@ -1,0 +1,348 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"zen-def/internal/xdg"
+)
+
+// Config is the whole of zen-def's own settings: one JSON object, every field
+// optional. It is a plain value on purpose — the Model keeps a copy, the frame
+// loop reads it, and the only thing that ever rewrites the file is a settings
+// change the user made.
+type Config struct {
+	// Zoom multiplies the pixels-per-dp the window manager reported, so it
+	// scales text AND boxes together the way a browser zoom does. 1.0 = "use
+	// what the WM said".
+	Zoom float64 `json:"zoom"`
+	// ScrollSpeed multiplies the wheel's distance. 1.0 is Gio's own step,
+	// which on X11 is 10 pixels per notch — under one row of the app list.
+	ScrollSpeed float64 `json:"scroll_speed"`
+	// Theme is ThemeAuto, ThemeLight or ThemeDark. Auto follows the desktop's
+	// own settings file (see xdg.Env.ColourScheme).
+	Theme string `json:"theme"`
+}
+
+// The ranges. They live here so a test can assert them and the UI cannot
+// invent its own.
+const (
+	// ZoomDefault is "the size the window manager asked for".
+	ZoomDefault = 1.0
+	// ZoomMin stops the UI from being zoomed into unreadability, ZoomMax from
+	// being zoomed past a 760x480 window's useful content.
+	ZoomMin   = 0.7
+	ZoomMax   = 2.4
+	ZoomStep  = 0.1
+	ZoomFixed = 100 // the JSON precision: 1.1, not 1.7000000000000002
+
+	// ScrollSpeedDefault is 10 px/notch × 4 = 40 px, roughly one row of the
+	// app list per notch, which is what a wheel is for.
+	ScrollSpeedDefault = 4.0
+	ScrollSpeedMin     = 1.0
+	ScrollSpeedMax     = 12.0
+
+	ThemeAuto  = "auto"
+	ThemeLight = "light"
+	ThemeDark  = "dark"
+
+	appName  = "zen-def"
+	fileName = "config.json"
+	lockName = "portable.dat"
+)
+
+// Default is the configuration of a build that has never seen a settings file.
+func Default() Config {
+	return Config{Zoom: ZoomDefault, ScrollSpeed: ScrollSpeedDefault, Theme: ThemeAuto}
+}
+
+// Layer names one entry of the search order. It is a string, not an iota,
+// because it ends up in a stderr line the user reads.
+type Layer string
+
+const (
+	LayerBinary Layer = "binary directory"
+	LayerCWD    Layer = "working directory"
+	LayerUser   Layer = "user config directory"
+)
+
+// Location is one candidate path plus, after a load, whether it held a file.
+type Location struct {
+	Path  string
+	Layer Layer
+	Found bool
+}
+
+// String is the line printed to stderr: which file, and which rule put it there
+// (portable-design: multi-path loading must never be magic).
+func (l Location) String() string {
+	if l.Found {
+		return fmt.Sprintf("%s (%s)", l.Path, l.Layer)
+	}
+	return fmt.Sprintf("%s (%s, not present)", l.Path, l.Layer)
+}
+
+// searchPaths returns the candidates in priority order, given the two
+// directories that are not the filesystem: the executable's and the working
+// one. Passing them in is what makes the portable layout testable — a test
+// cannot move its own binary.
+//
+// Under ZENDEF_ROOT the answer is the rooted user path and nothing else: a
+// fixture run must not be changed by the developer's real settings, and it
+// must not be able to reach outside its tree.
+func searchPaths(e xdg.Env, binDir, wd string) []Location {
+	user := filepath.Join(appName, fileName)
+	if e.Root != "" {
+		return []Location{{Path: e.ResolvePath(filepath.Join(e.ConfigHome, user)), Layer: LayerUser}}
+	}
+	var out []Location
+	add := func(dir string, l Layer) {
+		if dir == "" {
+			return
+		}
+		p := abs(filepath.Join(dir, fileName))
+		for _, has := range out {
+			if has.Path == p {
+				return
+			}
+		}
+		out = append(out, Location{Path: p, Layer: l})
+	}
+	add(binDir, LayerBinary)
+	add(wd, LayerCWD)
+	// The portable lock: a suite that carries its own marker keeps every byte
+	// inside its folder, settings included.
+	if !portable(binDir) && e.ConfigHome != "" {
+		add(filepath.Join(e.ConfigHome, appName), LayerUser)
+	}
+	return out
+}
+
+// Load reads the first settings file that exists and merges it over the
+// defaults. It reports what it did — the loaded path, the values it had to
+// repair and the file it would write to — and never fails: a settings file
+// that does not parse is a note plus the defaults.
+func Load(e xdg.Env) (Config, []string, Location) {
+	bin := binaryDir()
+	wd, _ := os.Getwd()
+	return load(e, bin, wd)
+}
+
+// LoadFrom is Load with the two search directories named by the caller.
+// It exists so a portable layout — binary next to its config.json, or a suite
+// carrying a portable.dat — is testable without moving the test binary.
+func LoadFrom(e xdg.Env, binDir, wd string) (Config, []string, Location) {
+	return load(e, binDir, wd)
+}
+
+func load(e xdg.Env, binDir, wd string) (Config, []string, Location) {
+	cfg := Default()
+	var notes []string
+	locs := searchPaths(e, binDir, wd)
+	found := Location{}
+	for _, l := range locs {
+		raw, err := os.ReadFile(l.Path)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				// The file is there and could not be read: say so rather than
+				// quietly preferring another location.
+				notes = append(notes, "settings: cannot read "+l.Path+" ("+err.Error()+")")
+			}
+			continue // absent: the next candidate, or the default
+		}
+		found = l
+		found.Found = true
+		if len(strings.TrimSpace(string(raw))) == 0 {
+			notes = append(notes, "settings: "+l.Path+" is empty, using the defaults")
+			break
+		}
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			notes = append(notes, fmt.Sprintf("settings: %s is not valid JSON (%v), using the defaults", l.Path, err))
+			cfg = Default()
+			break
+		}
+		notes = append(notes, cfg.sanitise()...)
+		break
+	}
+	if !found.Found {
+		found = writeTarget(locs)
+	}
+	return cfg, notes, found
+}
+
+// sanitise clamps every value into its range and returns one note per repair, so
+// the user is told what the file said and what zen-def decided instead.
+func (c *Config) sanitise() []string {
+	var notes []string
+	c.Zoom = clampNote(&notes, "zoom", c.Zoom, ZoomMin, ZoomMax, ZoomDefault)
+	c.ScrollSpeed = clampNote(&notes, "scroll_speed", c.ScrollSpeed, ScrollSpeedMin, ScrollSpeedMax, ScrollSpeedDefault)
+	switch c.Theme {
+	case "":
+		c.Theme = ThemeAuto
+	case ThemeAuto, ThemeLight, ThemeDark:
+	default:
+		notes = append(notes, fmt.Sprintf("settings: theme %q is not one of auto, light, dark; using %s", c.Theme, ThemeAuto))
+		c.Theme = ThemeAuto
+	}
+	return notes
+}
+
+// StepZoom moves the zoom one Ctrl+/- step and reports whether it moved. The
+// rounding is the point: repeated stepping must not drift to 1.7000000000000002
+// and must land on exactly ZoomMin / ZoomMax at the ends.
+func (c *Config) StepZoom(dir int) bool {
+	if dir == 0 {
+		return false
+	}
+	before := c.Zoom
+	next := round(c.Zoom + float64(dir)*ZoomStep)
+	c.Zoom = clamp(next, ZoomMin, ZoomMax)
+	return c.Zoom != before
+}
+
+// ResetZoom is Ctrl+0.
+func (c *Config) ResetZoom() bool {
+	before := c.Zoom
+	c.Zoom = ZoomDefault
+	return c.Zoom != before
+}
+
+// AtZoomEdge reports whether dir would ask for more of a size that has no more
+// to give. It exists so the status line can answer a keypress that did nothing:
+// a shortcut that goes silent at its limit reads as a broken shortcut.
+func (c *Config) AtZoomEdge(dir int) bool {
+	switch {
+	case dir > 0:
+		return c.Zoom >= ZoomMax
+	case dir < 0:
+		return c.Zoom <= ZoomMin
+	}
+	return false
+}
+
+// Percent is the zoom as the status line prints it: "115%".
+func (c *Config) Percent() string { return fmt.Sprintf("%.0f%%", c.Zoom*100) }
+
+// Save writes the settings back to the file they came from — or, when there
+// was none, to the first candidate whose directory is there to be written to.
+//
+// This is the second and only other disk writer in the program, and it is
+// deliberately NOT routed through mimeapps: the single-writer rule (D13)
+// exists to keep one ordering rule and one honest receipt for the USER'S
+// registry. zen-def's own settings are not part of that document, and making
+// them share the writer would put "which file did we change and why" back in
+// question. The gate in the Makefile names this file for exactly that reason.
+//
+// The write is atomic (temp + rename), same discipline as apply.go.
+func Save(l Location, c Config) error {
+	if l.Path == "" {
+		return fmt.Errorf("no settings file to write: neither a binary directory nor a config directory is available")
+	}
+	raw, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	dir := filepath.Dir(l.Path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("creating %s: %w", dir, err)
+	}
+	tmp := l.Path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, l.Path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// writeTarget picks where a settings file goes when none was found: the
+// binary directory if a portable suite can be self-contained, else the user's
+// config directory.
+func writeTarget(locs []Location) Location {
+	for _, l := range locs {
+		if writableDir(filepath.Dir(l.Path)) {
+			return l
+		}
+	}
+	if len(locs) > 0 {
+		return locs[len(locs)-1] // we can usually still create ~/.config/zen-def
+	}
+	return Location{}
+}
+
+// writableDir reports whether dir exists and may be written to. A directory
+// that is not there yet counts as writable when its own parent is, which is
+// the case of a first run's ~/.config/zen-def.
+func writableDir(dir string) bool {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		if dir == "." || dir == "" || !strings.Contains(dir, string(filepath.Separator)) {
+			return false
+		}
+		return writableDir(filepath.Dir(dir))
+	}
+	if !fi.IsDir() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true // permission bits there mean nothing useful
+	}
+	return fi.Mode().Perm()&0o200 != 0
+}
+
+// binaryDir is the directory of the running executable, or the working
+// directory when the binary is a `go run` artefact in a temp folder
+// (portable-design §1: os.Executable, with the go-build escape hatch).
+func binaryDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		wd, _ := os.Getwd()
+		return wd
+	}
+	dir := filepath.Dir(exe)
+	if strings.Contains(exe, "go-build") || strings.Contains(dir, os.TempDir()) {
+		if wd, err := os.Getwd(); err == nil {
+			return wd
+		}
+	}
+	return dir
+}
+
+// portable reports whether dir holds the portable marker.
+func portable(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	fi, err := os.Stat(filepath.Join(dir, lockName))
+	return err == nil && !fi.IsDir()
+}
+func clampNote(n *[]string, key string, v, lo, hi, def float64) float64 {
+	if v == 0 {
+		return def // absent from the file
+	}
+	if v < lo || v > hi {
+		*n = append(*n, fmt.Sprintf("settings: %s %.3f is outside %.2f…%.2f; using %.2f", key, v, lo, hi, clamp(v, lo, hi)))
+	}
+	return clamp(v, lo, hi)
+}
+
+func clamp(v, lo, hi float64) float64 {
+	return math.Min(hi, math.Max(lo, v))
+}
+
+func round(v float64) float64 { return math.Round(v*ZoomFixed) / ZoomFixed }
+
+func abs(p string) string {
+	if a, err := filepath.Abs(p); err == nil {
+		return a
+	}
+	return p
+}

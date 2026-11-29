@@ -213,6 +213,12 @@ type Model struct {
 	editor *Editor  // the Edit entry dialog, nil when closed
 	remove *Removal // the Remove local entry dialog, nil when closed
 
+	// set is zen-def's OWN settings — text size, wheel speed, theme — and the
+	// file a change is written back to. setNotes is what the load has to say
+	// for itself, which main prints once (portable-design: never be magic).
+	set      settings
+	setNotes []string
+
 	// Async bookkeeping.
 	claims  map[mime.Type][]string // type → live ids claiming it, consumer order
 	byID    map[string]*desktop.App
@@ -239,6 +245,7 @@ func NewModel(e xdg.Env) (*Model, error) {
 		msgs:     make(chan Msg, 8),
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
+	m.loadSettings()
 
 	v, err := mimeapps.Merge(e, m.hints())
 	if v == nil {
@@ -1324,6 +1331,9 @@ func (m *Model) Refresh() {
 	m.recalc()
 	m.restore(focus)
 	m.refreshBanners()
+	// Refresh is also how a desktop that changed its theme since startup gets
+	// heard: zen-def runs no portal client and starts no watching timer.
+	m.probeColourScheme()
 }
 
 // ------------------------------------------------------- banners, status ---

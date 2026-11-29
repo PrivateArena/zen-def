@@ -22,6 +22,11 @@ type appsTab struct {
 	search widget.Editor
 	list   widget.List
 	detail widget.List
+	// pal is the frame's colour set; the two scrollers spend the configured
+	// wheel multiplier on the two lists.
+	pal          pal
+	listScroll   scroller
+	detailScroll scroller
 
 	rowClicks []widget.Clickable
 
@@ -133,8 +138,8 @@ func (a *appsTab) button(th *material.Theme, c *widget.Clickable, label string, 
 		b.Inset = layout.UniformInset(unit.Dp(8))
 		b.CornerRadius = unit.Dp(4)
 		if !enabled {
-			b.Background = mix(th.Palette.Bg, th.Palette.Fg, 0.08)
-			b.Color = fade(th.Palette.Fg, 0.6)
+			b.Background = mix(a.pal.bg, a.pal.fg, 0.08)
+			b.Color = a.pal.faded(0.6)
 		}
 		return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, b.Layout)
 	}
@@ -151,9 +156,11 @@ func (a *appsTab) listCol(gtx layout.Context, th *material.Theme, m *Model, icon
 		gtx.Constraints.Min.X = wide
 		gtx.Constraints.Max.X = wide
 		lst := material.List(th, &a.list)
-		return lst.Layout(gtx, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
-			return a.clickRow(i, gtx, m, func(gtx layout.Context) layout.Dimensions {
-				return a.row(gtx, th, m, icons, rows[i], i == m.AppSel())
+		return a.listScroll.scroll(gtx, &a.list.List, len(rows), m.ScrollSpeed(), func(gtx layout.Context) layout.Dimensions {
+			return lst.Layout(gtx, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
+				return a.clickRow(i, gtx, m, func(gtx layout.Context) layout.Dimensions {
+					return a.row(gtx, th, m, icons, rows[i], i == m.AppSel())
+				})
 			})
 		})
 	})
@@ -162,9 +169,9 @@ func (a *appsTab) listCol(gtx layout.Context, th *material.Theme, m *Model, icon
 // row is icon · Name · id · badges, and the Exec target under it.
 func (a *appsTab) row(gtx layout.Context, th *material.Theme, m *Model, icons *iconCache, r AppRow, sel bool) layout.Dimensions {
 	return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		bg := th.Palette.Bg
+		bg := a.pal.bg
 		if sel {
-			bg = mix(bg, th.Palette.ContrastBg, 0.12)
+			bg = mix(bg, a.pal.contrastBg, 0.12)
 		}
 		macro := op.Record(gtx.Ops)
 		dims := layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
@@ -184,7 +191,7 @@ func (a *appsTab) row(gtx layout.Context, th *material.Theme, m *Model, icons *i
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							l := material.Caption(th, r.ID+"  ·  "+r.Origin+"  ·  "+pluralTypes(r.Types))
 							l.TextSize = unit.Sp(9)
-							l.Color = fade(th.Palette.Fg, 0.4)
+							l.Color = a.pal.faded(0.4)
 							return l.Layout(gtx)
 						}),
 					)
@@ -199,9 +206,9 @@ func (a *appsTab) row(gtx layout.Context, th *material.Theme, m *Model, icons *i
 				l.TextSize = unit.Sp(9)
 				l.Alignment = text.End
 				if r.Dead {
-					l.Color = warnColor
+					l.Color = a.pal.warn
 				} else {
-					l.Color = fade(th.Palette.Fg, 0.4)
+					l.Color = a.pal.faded(0.4)
 				}
 				return layout.UniformInset(unit.Dp(4)).Layout(gtx, l.Layout)
 			}),
@@ -253,7 +260,7 @@ func (a *appsTab) detailCol(gtx layout.Context, th *material.Theme, m *Model, ic
 						layout.Rigid(fixedWidth(gtx.Dp(unit.Dp(90)), func(gtx layout.Context) layout.Dimensions {
 							l := material.Caption(th, k)
 							l.TextSize = unit.Sp(10)
-							l.Color = fade(th.Palette.Fg, 0.5)
+							l.Color = a.pal.faded(0.5)
 							return l.Layout(gtx)
 						})),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -270,7 +277,7 @@ func (a *appsTab) detailCol(gtx layout.Context, th *material.Theme, m *Model, ic
 		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 			l := material.Body2(th, "Badges: "+strings.Join(d.Badges, " · "))
 			l.TextSize = unit.Sp(11)
-			l.Color = warnColor
+			l.Color = a.pal.warn
 			return layout.UniformInset(unit.Dp(2)).Layout(gtx, l.Layout)
 		})
 	}
@@ -278,7 +285,7 @@ func (a *appsTab) detailCol(gtx layout.Context, th *material.Theme, m *Model, ic
 		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 			l := material.Body1(th, "Revealed: "+d.Reveal)
 			l.TextSize = unit.Sp(11)
-			l.Color = okColor
+			l.Color = a.pal.ok
 			return layout.UniformInset(unit.Dp(4)).Layout(gtx, l.Layout)
 		})
 	}
@@ -286,7 +293,7 @@ func (a *appsTab) detailCol(gtx layout.Context, th *material.Theme, m *Model, ic
 		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 			l := material.Caption(th, "Parse problems: "+strings.Join(d.Problems, " · "))
 			l.TextSize = unit.Sp(9)
-			l.Color = warnColor
+			l.Color = a.pal.warn
 			return layout.UniformInset(unit.Dp(2)).Layout(gtx, l.Layout)
 		})
 	}
@@ -295,7 +302,7 @@ func (a *appsTab) detailCol(gtx layout.Context, th *material.Theme, m *Model, ic
 		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 			l := material.Caption(th, "· "+note)
 			l.TextSize = unit.Sp(10)
-			l.Color = fade(th.Palette.Fg, 0.35)
+			l.Color = a.pal.faded(0.35)
 			return layout.UniformInset(unit.Dp(2)).Layout(gtx, l.Layout)
 		})
 	}
@@ -303,7 +310,9 @@ func (a *appsTab) detailCol(gtx layout.Context, th *material.Theme, m *Model, ic
 		func(gtx layout.Context) layout.Dimensions {
 			a.detail.Axis = layout.Vertical
 			lst := material.List(th, &a.detail)
-			return lst.LayoutWidgets(gtx, ws...)
+			return a.detailScroll.scroll(gtx, &a.detail.List, len(ws), m.ScrollSpeed(), func(gtx layout.Context) layout.Dimensions {
+				return lst.LayoutWidgets(gtx, ws...)
+			})
 		})
 }
 

@@ -1,7 +1,12 @@
 # zen-def — Default Applications editor
 # Gates are the cheap guarantee that the two hard rules never rot:
 #   no-exec-gate        -> nothing in internal/ or cmd/ may spawn a subprocess
-#   single-writer-gate  -> nothing may mutate the disk except internal/mimeapps/apply.go
+#   single-writer-gate  -> nothing may mutate the disk except the two writers
+#                          named below: internal/mimeapps/apply.go (the user's
+#                          MIME registry: one atomic write, one ordering rule,
+#                          one receipt) and internal/config/config.go (zen-def's
+#                          own settings file, which is not part of that
+#                          document and must not pretend to be).
 
 GO      ?= go
 BIN     := bin/zen-def
@@ -39,9 +44,9 @@ no-exec-gate:
 	@echo "OK   no-exec-gate (runtime code spawns no subprocesses)"
 
 single-writer-gate:
-	@out=$$(grep -rn --include='*.go' --exclude='*_test.go' -E '\bos\.(Create|OpenFile|WriteFile|Rename|RenameFile|Remove|RemoveAll|Mkdir|MkdirAll|Truncate|Chmod|Chown)\(' internal cmd 2>/dev/null | grep -v '^internal/mimeapps/apply.go:' || true); \
-	if [ -n "$$out" ]; then echo "FAIL: disk mutation outside internal/mimeapps/apply.go:"; echo "$$out"; exit 1; fi
-	@echo "OK   single-writer-gate (one writer, one ordering rule)"
+	@out=$$(grep -rn --include='*.go' --exclude='*_test.go' -E '\bos\.(Create|OpenFile|WriteFile|Rename|RenameFile|Remove|RemoveAll|Mkdir|MkdirAll|Truncate|Chmod|Chown)\(' internal cmd 2>/dev/null | grep -v '^internal/mimeapps/apply.go:' | grep -v '^internal/config/config.go:' || true); \
+	if [ -n "$$out" ]; then echo "FAIL: disk mutation outside apply.go and config.go:"; echo "$$out"; exit 1; fi
+	@echo "OK   single-writer-gate (one registry writer, one settings writer, both named)"
 
 # Oracle comparison: runs xdg-mime/gio/update-desktop-database only from _test.go.
 interop:

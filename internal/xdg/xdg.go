@@ -47,6 +47,10 @@ type Env struct {
 
 	localeRaw   string // the locale string before it was cut to language_COUNTRY
 	sessionType string // $XDG_SESSION_TYPE ("x11", "wayland", "")
+	// themeHint is $GTK_THEME, kept at load time because the colour-scheme
+	// probe below must stay a pure function of the injected environment (the
+	// same reason FromEnvLookup exists at all).
+	themeHint string
 }
 
 // Load resolves the live environment. It never fails and never writes.
@@ -90,6 +94,7 @@ func FromEnvLookup(getenv func(string) string, home string, current []string) En
 
 		localeRaw:   localeRaw(getenv),
 		sessionType: strings.TrimSpace(getenv("XDG_SESSION_TYPE")),
+		themeHint:   strings.TrimSpace(getenv("GTK_THEME")),
 	}
 	e.Locale = cutLocale(e.localeRaw)
 

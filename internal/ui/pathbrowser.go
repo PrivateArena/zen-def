@@ -185,7 +185,9 @@ func (m *Model) BrowseChoose(path string) {
 
 // pathBrowser is the widget half: a header row, the list, and the buttons.
 type pathBrowser struct {
-	list widget.List
+	list  widget.List
+	wheel scroller
+	pal   pal
 
 	path  widget.Editor
 	shown string // the directory the editor was last seeded with
@@ -294,7 +296,7 @@ func (b *pathBrowser) Layout(gtx layout.Context, th *material.Theme, m *Model) l
 					btn.TextSize = unit.Sp(11)
 					if b.pending == "" {
 						btn.Background = mix(th.Palette.Bg, th.Palette.Fg, 0.08)
-						btn.Color = fade(th.Palette.Fg, 0.6)
+						btn.Color = b.pal.faded(0.6)
 					}
 					return btn.Layout(gtx)
 				}),
@@ -307,7 +309,9 @@ func (b *pathBrowser) Layout(gtx layout.Context, th *material.Theme, m *Model) l
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			b.list.Axis = layout.Vertical
 			lst := material.List(th, &b.list)
-			return lst.LayoutWidgets(gtx, rows...)
+			return b.wheel.scroll(gtx, &b.list.List, len(rows), m.ScrollSpeed(), func(gtx layout.Context) layout.Dimensions {
+				return lst.LayoutWidgets(gtx, rows...)
+			})
 		}),
 		layout.Rigid(foot),
 	)
@@ -342,9 +346,9 @@ func (b *pathBrowser) row(gtx layout.Context, th *material.Theme, e BrowseEntry,
 				if e.IsDir {
 					l.Color = th.Palette.Fg
 				} else if e.IsExec {
-					l.Color = okColor
+					l.Color = b.pal.ok
 				} else {
-					l.Color = fade(th.Palette.Fg, 0.45)
+					l.Color = b.pal.faded(0.45)
 				}
 				return l.Layout(gtx)
 			}),

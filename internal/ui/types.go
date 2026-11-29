@@ -28,6 +28,11 @@ type typesTab struct {
 	search  widget.Editor
 	list    widget.List
 	details widget.List
+	// pal is the frame's colour set; listScroll and detailsScroll spend the
+	// configured wheel multiplier on the two lists.
+	pal           pal
+	listScroll    scroller
+	detailsScroll scroller
 
 	rowClicks  []widget.Clickable
 	candClicks []widget.Clickable
@@ -134,7 +139,7 @@ func (t *typesTab) roleStrip(gtx layout.Context, th *material.Theme, m *Model) l
 	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 		l := material.Caption(th, "Common tasks")
 		l.TextSize = unit.Sp(9)
-		l.Color = fade(th.Palette.Fg, 0.5)
+		l.Color = t.pal.faded(0.5)
 		return layout.UniformInset(unit.Dp(4)).Layout(gtx, l.Layout)
 	})
 	for i, r := range roles {
@@ -203,7 +208,7 @@ func (t *typesTab) roleChip(gtx layout.Context, th *material.Theme, r RoleEntry,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						l := material.Caption(th, sub)
 						l.TextSize = unit.Sp(9)
-						l.Color = fade(th.Palette.Fg, 0.35)
+						l.Color = t.pal.faded(0.35)
 						return l.Layout(gtx)
 					}),
 				)
@@ -349,9 +354,11 @@ func (t *typesTab) typeList(gtx layout.Context, th *material.Theme, m *Model, ic
 		gtx.Constraints.Min.X = wide
 		gtx.Constraints.Max.X = wide
 		lst := material.List(th, &t.list)
-		return lst.Layout(gtx, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
-			return t.clickRow(i, gtx, m, func(gtx layout.Context) layout.Dimensions {
-				return t.row(gtx, th, m, icons, rows[i], i == m.Sel())
+		return t.listScroll.scroll(gtx, &t.list.List, len(rows), m.ScrollSpeed(), func(gtx layout.Context) layout.Dimensions {
+			return lst.Layout(gtx, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
+				return t.clickRow(i, gtx, m, func(gtx layout.Context) layout.Dimensions {
+					return t.row(gtx, th, m, icons, rows[i], i == m.Sel())
+				})
 			})
 		})
 	})
@@ -378,7 +385,7 @@ func (t *typesTab) row(gtx layout.Context, th *material.Theme, m *Model, icons *
 			layout.Flexed(1.1, func(gtx layout.Context) layout.Dimensions {
 				l := material.Body1(th, r.Display)
 				l.TextSize = unit.Sp(rowFontSize)
-				l.Color = fade(th.Palette.Fg, 0.55)
+				l.Color = t.pal.faded(0.55)
 				return layout.UniformInset(unit.Dp(4)).Layout(gtx, l.Layout)
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -386,7 +393,7 @@ func (t *typesTab) row(gtx layout.Context, th *material.Theme, m *Model, icons *
 				l.TextSize = unit.Sp(rowFontSize)
 				l.Alignment = text.End
 				if r.Explicit == "" {
-					l.Color = fade(th.Palette.Fg, 0.45)
+					l.Color = t.pal.faded(0.45)
 				}
 				return layout.UniformInset(unit.Dp(4)).Layout(gtx, l.Layout)
 			}),
@@ -452,7 +459,9 @@ func (t *typesTab) detailPane(gtx layout.Context, th *material.Theme, m *Model, 
 	body := func(gtx layout.Context) layout.Dimensions {
 		t.details.Axis = layout.Vertical
 		lst := material.List(th, &t.details)
-		return lst.LayoutWidgets(gtx, ws...)
+		return t.detailsScroll.scroll(gtx, &t.details.List, len(ws), m.ScrollSpeed(), func(gtx layout.Context) layout.Dimensions {
+			return lst.LayoutWidgets(gtx, ws...)
+		})
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -503,7 +512,7 @@ func defaultBlock(gtx layout.Context, th *material.Theme, d *Detail) layout.Dime
 	txt := d.Header
 	col := th.Palette.Fg
 	if d.Explicit == "" {
-		col = fade(col, 0.4)
+		col = mix(col, th.Palette.Bg, 0.4)
 	}
 	return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		l := material.Body1(th, txt)
@@ -591,7 +600,7 @@ func buttonBar(gtx layout.Context, th *material.Theme, t *typesTab, m *Model) la
 				b.TextSize = unit.Sp(12)
 				b.Inset = layout.UniformInset(unit.Dp(10))
 				if !m.CanAssign() {
-					b.Background = fade(th.Palette.ContrastBg, 0.35)
+					b.Background = t.pal.dim(t.pal.contrastBg, 0.35)
 				}
 				return b.Layout(gtx)
 			}),
@@ -600,7 +609,7 @@ func buttonBar(gtx layout.Context, th *material.Theme, t *typesTab, m *Model) la
 				b.TextSize = unit.Sp(12)
 				b.Inset = layout.UniformInset(unit.Dp(10))
 				if !m.CanUnset() {
-					b.Background = fade(th.Palette.ContrastBg, 0.35)
+					b.Background = t.pal.dim(t.pal.contrastBg, 0.35)
 				}
 				return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, b.Layout)
 			}),

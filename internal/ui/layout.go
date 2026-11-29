@@ -25,6 +25,10 @@ type UI struct {
 	m     *Model
 	ops   op.Ops
 	icons *iconCache
+	// pal is the colour set the window is currently drawn with, refreshed once
+	// per frame from the model's decision (Model.Dark) and handed to every
+	// widget so no drawing code has to ask why it is dark.
+	pal pal
 
 	tabs  [2]widget.Clickable
 	types typesTab
@@ -45,7 +49,53 @@ func New(win *app.Window, th *material.Theme, m *Model) *UI {
 	u.types.search.SingleLine = true
 	u.apps.search.SingleLine = true
 	u.wiz = newWizardDialog()
+	// The colours are put in place here rather than left to the first frame, so
+	// a theme that is dark from the settings file is dark in the very first
+	// thing the window ever paints.
+	u.syncTheme()
 	return u
+}
+
+// propagate gives every widget the colour set it will draw with. Called when
+// the frame's scheme changes, never per widget or per box.
+func (u *UI) propagate(p pal) {
+	u.pal = p
+	u.icons.pal = p
+	u.types.pal = p
+	u.apps.pal = p
+	u.prev.pal = p
+	u.wiz.pal = p
+	u.wiz.browser.pal = p
+	u.edit.pal = p
+	u.rem.pal = p
+}
+
+// syncTheme is the one place that asks whether the window should be dark, and
+// the only writer of the theme's palette.
+func (u *UI) syncTheme() {
+	p := palFor(u.m.Dark())
+	if p == u.pal {
+		return
+	}
+	u.propagate(p)
+	u.th.Palette = material.Palette{
+		Bg:         p.bg,
+		Fg:         p.fg,
+		ContrastBg: p.contrastBg,
+		ContrastFg: p.contrastFg,
+	}
+}
+
+// zoomedMetric is the whole text-zoom trick: every number in this program is a
+// unit.Dp or a unit.Sp converted through gtx.Metric, so multiplying the metric
+// scales the glyphs AND the boxes they live in, exactly like a browser zoom and
+// without one layout file needing to know a zoom exists.
+func zoomedMetric(m unit.Metric, k float64) unit.Metric {
+	f := float32(k)
+	if k == 1 {
+		return m
+	}
+	return unit.Metric{PxPerDp: m.PxPerDp * f, PxPerSp: m.PxPerSp * f}
 }
 
 // Loop runs the window. The event shape is the v0.10 one (F33): there is no
@@ -63,6 +113,12 @@ func (u *UI) Loop() error {
 			// idle must be in THIS frame, not the next one.
 			u.m.Drain()
 			gtx := app.NewContext(&u.ops, e)
+			// Shortcuts before anything is drawn, and before the Metric is
+			// computed: the frame a Ctrl+= arrives in is the frame that shows
+			// the new size.
+			handleShortcuts(gtx, u.m)
+			u.syncTheme()
+			gtx.Metric = zoomedMetric(e.Metric, u.m.Zoom())
 			u.Layout(gtx)
 			e.Frame(gtx.Ops)
 		case app.DestroyEvent:
@@ -135,8 +191,8 @@ func (u *UI) tabButton(t Tab, i int) layout.Widget {
 		b.Inset = layout.UniformInset(unit.Dp(8))
 		b.CornerRadius = unit.Dp(4)
 		if u.m.Tab() != t {
-			b.Background = mix(u.th.Palette.Bg, u.th.Palette.Fg, 0.10)
-			b.Color = fade(u.th.Palette.Fg, 0.15) // readable as "inactive", not as "disabled"
+			b.Background = mix(u.pal.bg, u.pal.fg, 0.10)
+			b.Color = u.pal.faded(0.15) // readable as "inactive", not as "disabled"
 		}
 		if i == 1 {
 			return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, b.Layout)
@@ -154,7 +210,7 @@ func (u *UI) writeTargetLabel(gtx layout.Context) layout.Dimensions {
 	}
 	l := material.Caption(u.th, txt)
 	l.TextSize = unit.Sp(9)
-	l.Color = fade(u.th.Palette.Fg, 0.45)
+	l.Color = u.pal.faded(0.45)
 	return l.Layout(gtx)
 }
 
@@ -176,9 +232,9 @@ func (u *UI) banners(gtx layout.Context) layout.Dimensions {
 	for i, b := range shown {
 		i, b := i, b
 		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-			col := fade(u.th.Palette.Fg, 0.4)
+			col := u.pal.faded(0.4)
 			if b.Kind == BannerWarn {
-				col = warnColor
+				col = u.pal.warn
 			}
 			return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
@@ -198,11 +254,11 @@ func (u *UI) banners(gtx layout.Context) layout.Dimensions {
 		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 			l := material.Caption(u.th, fmt.Sprintf("+%d more note(s)", extra))
 			l.TextSize = unit.Sp(9)
-			l.Color = fade(u.th.Palette.Fg, 0.55)
+			l.Color = u.pal.faded(0.55)
 			return layout.UniformInset(unit.Dp(4)).Layout(gtx, l.Layout)
 		})
 	}
-	bg := mix(u.th.Palette.Bg, warnColor, 0.06)
+	bg := mix(u.pal.bg, u.pal.warn, 0.06)
 	return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		macro := op.Record(gtx.Ops)
 		dims := flexAll(gtx, layout.Vertical, ws)
@@ -270,14 +326,14 @@ func (u *UI) statusBar(gtx layout.Context) layout.Dimensions {
 	if st.Text == "" {
 		return layout.Dimensions{}
 	}
-	col := fade(u.th.Palette.Fg, 0.35)
+	col := u.pal.faded(0.35)
 	switch st.Kind {
 	case StatusOK:
-		col = okColor
+		col = u.pal.ok
 	case StatusWarn:
-		col = warnColor
+		col = u.pal.warn
 	case StatusError:
-		col = errColor
+		col = u.pal.err
 	}
 	return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		l := material.Body2(u.th, st.Text)
@@ -289,13 +345,6 @@ func (u *UI) statusBar(gtx layout.Context) layout.Dimensions {
 
 // ------------------------------------------------------------- paint bits ---
 
-var (
-	warnColor = color.NRGBA{R: 0xc0, G: 0x60, B: 0x10, A: 0xff}
-	errColor  = color.NRGBA{R: 0xc0, G: 0x20, B: 0x20, A: 0xff}
-	okColor   = color.NRGBA{R: 0x20, G: 0x70, B: 0x30, A: 0xff}
-	scrim     = color.NRGBA{R: 0, G: 0, B: 0, A: 0x60}
-)
-
 // maxBanners is how many notes the banner area prints before it starts
 // counting instead of listing.
 const maxBanners = 4
@@ -306,21 +355,6 @@ func paintRect(gtx layout.Context, size image.Point, c color.NRGBA) {
 	defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
 	paint.ColorOp{Color: c}.Add(gtx.Ops)
 	paint.PaintOp{}.Add(gtx.Ops)
-}
-
-// mix blends a towards b by t.
-func mix(a, b color.NRGBA, t float32) color.NRGBA {
-	return color.NRGBA{
-		R: byte(float32(a.R)*(1-t) + float32(b.R)*t),
-		G: byte(float32(a.G)*(1-t) + float32(b.G)*t),
-		B: byte(float32(a.B)*(1-t) + float32(b.B)*t),
-		A: byte(float32(a.A)*(1-t) + float32(b.A)*t),
-	}
-}
-
-// fade lightens a foreground colour towards the page background by t.
-func fade(c color.NRGBA, t float32) color.NRGBA {
-	return mix(c, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: c.A}, t)
 }
 
 // flexAll lays out a vertical or horizontal stack of plain widgets. It exists
