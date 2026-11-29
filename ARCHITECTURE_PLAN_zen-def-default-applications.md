@@ -440,7 +440,7 @@ Screens:
 | D16 | `xfce-mimeapps.list` is an actionable target behind one explicit checkbox | warn-only (previous D8) or always writing both | F22: the shadow wins for both consumers; warn-only leaves the headline promise false on a plain Xfce install |
 | D17 | Normalise MIME case for comparison and for the line we write; keep other bytes untouched | case-insensitive rewriting of the whole file (Mimic) or fully case-sensitive matching | the spec says types are case-insensitive; the file must still look untouched |
 | D18 | `ZENDEF_ROOT` fixture filesystem instead of a mock-data mode or a CLI for headless work | xdgctl's `XDGCTL_DEV` fake list; a `zend` binary | exercises the real code, incl. the plan/apply path, with zero production risk; the deleted CLI's verification job moves here and into tests |
-| D19 | Maintain `mimeinfo.cache` in-process, and offer a rebuild button | tell the user to run `update-desktop-database` (xdgctl's README) | F19: without it, the app we just registered is not in any consumer's list, which reads as "the tool did nothing" |
+| D19 | Maintain `mimeinfo.cache` in-process, and offer a rebuild button | tell the user to run `update-desktop-database` (xdgctl's README) | F19 as corrected: without it the app we just registered is in **no consumer's application list** — an explicit default we wrote in the same plan still resolves, but Open With and every implicit pick do not offer it, which reads as "the tool did nothing" |
 
 ## 9. Open questions (only the ones I cannot settle from the box)
 | # | Question | My default if you say nothing |

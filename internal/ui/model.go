@@ -269,6 +269,16 @@ func (m *Model) Start(notify func()) {
 	go m.load(keys, m.gen)
 }
 
+// reloadAsync restarts the async load after our own write made the in-flight one
+// stale. Separate from Start because it must not touch the status line: the
+// receipt the user is reading matters more than a spinner (§5.5).
+func (m *Model) reloadAsync() {
+	m.pending += 3
+	m.busy = true
+	keys := m.registryKeys()
+	go m.load(keys, m.gen)
+}
+
 // Close stops the async goroutine. Safe to call twice.
 func (m *Model) Close() {
 	if m.cancel != nil {
@@ -354,7 +364,7 @@ func (m *Model) accept(msg Msg) {
 		m.busy = m.pending > 0
 		if msg.Kind == MsgDB && !m.reloading {
 			m.reloading = true
-			m.Start(m.notify) // re-seed with the post-write registry and catalog
+			m.reloadAsync() // re-seed with the post-write registry and catalog
 		}
 		return
 	}
