@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Firefox (Portable)
+Icon=@ROOT@/testdata/icons/opt/portables/firefox/browser/chrome/icons/default/default128.png
+Exec=/media/jang/home/PortableApp/firefox/firefox %u
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+Categories=Network;WebBrowser;
