@@ -4,11 +4,13 @@ package ui
 //
 // Like the rest of the non-pixel files this one imports nothing from gioui.org:
 // the zoom is a number here and the frame loop is the only place that turns it
-// into a Metric; the theme is a bool here and the only place that turns it into
+// into a Metric; the theme is a NAME here and the only place that turns it into
 // colours is appearance.go; the wheel multiplier is a number here and scroll.go
 // spends it. That is what makes all three testable without a window.
 
 import (
+	"strings"
+
 	"zen-def/internal/config"
 	"zen-def/internal/xdg"
 )
@@ -41,18 +43,25 @@ func (m *Model) ScrollSpeed() float64 { return m.set.cfg.ScrollSpeed }
 // zen-def will not look, which is a hint and not an error).
 func (m *Model) ColourScheme() string { return m.set.sysColour }
 
-// Dark is the whole theming decision: an explicit setting wins, and "auto"
-// follows the desktop's settings file.
-func (m *Model) Dark() bool {
+// ThemeName is the palette the window wears: the configured profile, or — for
+// "auto", and for a settings value that never went through config.sanitise —
+// light or dark as the desktop's own settings file answered.
+func (m *Model) ThemeName() string {
 	switch m.set.cfg.Theme {
-	case config.ThemeDark:
-		return true
-	case config.ThemeLight:
-		return false
-	default:
-		return m.set.sysColour == xdg.ColourDark
+	case config.ThemeAuto, "":
+		if m.set.sysColour == xdg.ColourDark {
+			return config.ThemeDark
+		}
+		return config.ThemeLight
 	}
+	return m.set.cfg.Theme
 }
+
+// Dark reports whether the palette in play paints a dark page. An explicit
+// setting outranks the desktop, and a profile is as dark as its own bg is —
+// which is why Cobalt2 is dark over a light desktop without this file knowing
+// anything about Cobalt2's colours.
+func (m *Model) Dark() bool { return palNamed(m.ThemeName()).dark }
 
 // SettingsPath is the file a settings change is written to.
 func (m *Model) SettingsPath() string { return m.set.where.Path }
@@ -157,18 +166,29 @@ func (m *Model) loadSettings() {
 	m.probeColourScheme()
 	switch c := m.set.sysColour; {
 	case c != "":
-		seen := "light"
-		if m.Dark() {
-			seen = "dark"
-		}
-		m.setNotes = append(m.setNotes,
-			"the desktop's own settings say "+c+", and theme = "+cfg.Theme+" makes the window "+seen)
+		m.setNotes = append(m.setNotes, "the desktop's own settings say "+c+
+			", and theme = "+cfg.Theme+" paints the "+m.ThemeName()+" palette ("+darkWord(m.Dark())+")")
 	case cfg.Theme == config.ThemeAuto:
 		// The honest failure of "follow the system": a desktop that keeps the
 		// answer in a database zen-def will not read gets the light window, and
 		// says which file to fix.
 		m.setNotes = append(m.setNotes,
 			"nothing readable says whether the desktop is dark, so the window is light: "+
-				"write \"theme\": \"dark\" in "+where.Path+" to say so")
+				"write \"theme\": \"dark\" in "+where.Path+" to say so (the palettes are "+
+				strings.Join(config.ThemeProfiles, ", ")+")")
+	default:
+		// A named profile needs no answer from the desktop, and still says what
+		// it wore: "theme": "cobalt2" that quietly became the light window is
+		// the failure a user cannot debug without this line.
+		m.setNotes = append(m.setNotes, "theme = "+cfg.Theme+" paints its own palette ("+
+			darkWord(m.Dark())+")")
 	}
+}
+
+// darkWord is the adjective the startup notes use for a palette's page.
+func darkWord(dark bool) string {
+	if dark {
+		return "dark"
+	}
+	return "light"
 }

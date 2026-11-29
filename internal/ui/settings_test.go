@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"zen-def/internal/config"
 )
 
 // TestTextSizeComesFromFileAndGoesBackToFile is the whole promise: the file is
@@ -131,6 +133,8 @@ func TestTheSettingOutranksTheDesktop(t *testing.T) {
 		{file: `{"theme": "light"}`, name: "light over a dark desktop", want: false},
 		{file: `{"theme": "dark"}`, name: "dark over a light desktop", want: true},
 		{file: `{"theme": "auto"}`, name: "auto over a light desktop", want: false},
+		{file: `{"theme": "cobalt2"}`, name: "a dark profile over a light desktop", want: true},
+		{file: `{"theme": "gray"}`, name: "a light profile over a dark desktop", want: false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -140,6 +144,56 @@ func TestTheSettingOutranksTheDesktop(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestThemeNameIsThePaletteInPlay is the name the frame paints with, which is
+// what the notes and the status line quote back at the user: a profile is
+// itself, and "auto" is whichever of light and dark the desktop answered.
+func TestThemeNameIsThePaletteInPlay(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		desk string // a desktop setting: "" for none, "dark" for a dark one
+		file string
+		want string
+	}{
+		{name: "auto over a desktop that says nothing", desk: "", file: `{"theme": "auto"}`, want: config.ThemeLight},
+		{name: "auto over a dark desktop", desk: "dark", file: `{"theme": "auto"}`, want: config.ThemeDark},
+		{name: "no file at all", desk: "dark", file: "", want: config.ThemeDark},
+		{name: "a named profile needs no desktop", desk: "", file: `{"theme": "cobalt2"}`, want: config.ThemeCobalt2},
+		{name: "a named profile outranks the desktop", desk: "dark", file: `{"theme": "midnight"}`, want: config.ThemeMidnight},
+		{name: "a typo is auto by the time the model sees it", desk: "dark", file: `{"theme": "papaya"}`, want: config.ThemeDark},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			if c.desk != "" {
+				f.write("home/user/.config/kdeglobals", "[Colors:Window]\nBackgroundNormal=35,38,41\n")
+			}
+			if c.file != "" {
+				f.write("home/user/.config/zen-def/config.json", c.file)
+			}
+			if got := f.model(t).ThemeName(); got != c.want {
+				t.Errorf("ThemeName() = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestTheStartupNoteNamesThePalette is the no-magic promise: the stderr line
+// says the palette it settled on, not just "dark", so a user who writes
+// cobalt2 and wonders whether it was heard can read the answer.
+func TestTheStartupNoteNamesThePalette(t *testing.T) {
+	f := newFixture(t)
+	f.write("home/user/.config/kdeglobals", "[Colors:Window]\nBackgroundNormal=35,38,41\n")
+	f.write("home/user/.config/zen-def/config.json", `{"theme": "auto"}`)
+	mustContain(t, "the startup note", strings.Join(f.model(t).SettingsNotes(), "\n"), "paints the dark palette")
+
+	// The shipped configuration: a profile, and a desktop that keeps its answer
+	// where zen-def will not look. A named profile asks nothing of the desktop, so
+	// this is the only line that says the palette was heard at all.
+	f2 := newFixture(t)
+	f2.write("home/user/.config/zen-def/config.json", `{"theme": "cobalt2"}`)
+	mustContain(t, "the note about a profile",
+		strings.Join(f2.model(t).SettingsNotes(), "\n"), "theme = cobalt2 paints its own palette (dark)")
 }
 
 // TestRefreshReReadsTheDesktopAnswer is how a theme switch while zen-def is

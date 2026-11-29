@@ -86,11 +86,12 @@ it does not launch a file manager, because the program never launches anything.
 when it wins, and offers a per-change checkbox, *off by default*, to write the
 same line there too. It never writes it quietly, and never deletes it.
 
-### Text size, wheel speed, and dark mode (`config.json`)
+### Text size, wheel speed, and theme (`config.json`)
 
 Three things the desktop knows better than the program: how big the text
-should be, how far a wheel click should travel, and whether the room is dark.
-All three are settings in `internal/config`, one JSON object with three keys:
+should be, how far a wheel click should travel, and which colours the room
+should be wearing. All three are settings in `internal/config`, one JSON
+object with three keys:
 
 ```json
 {
@@ -112,11 +113,31 @@ All three are settings in `internal/config`, one JSON object with three keys:
   is 4, roughly a row per click. Range 1–12. The extra distance is applied
   after the list has laid itself out and is capped at what is left to scroll,
   which is what keeps a fast wheel from bouncing at the ends.
-* **`theme`** is `auto`, `light` or `dark`. `auto` reads the desktop's own
-  settings *file* — KDE's `kdeglobals` colour table, GTK's
-  `gtk-application-prefer-dark-theme` and theme name, Xfce's
-  `ApplicationPreferDarkTheme`, then `$GTK_THEME` — and says on stderr which
-  answer it got. An explicit value outranks the desktop.
+* **`theme`** is `auto`, or the name of a palette: `light`, `dark`, `gray`,
+  `midnight`, `solarizeddark`, `cobalt2`, `highcontrast`. Spelling is forgiving
+  on the way in (`Cobalt2`, `Solarized-Dark`, `Grey`) and canonical on the way
+  out: the next setting change rewrites the value as `cobalt2`.
+  `auto` reads the desktop's own settings *file* — KDE's `kdeglobals` colour
+  table, GTK's `gtk-application-prefer-dark-theme` and theme name, Xfce's
+  `ApplicationPreferDarkTheme`, then `$GTK_THEME` — and becomes `light` or
+  `dark`. An explicit value outranks the desktop, and every start says on stderr
+  which palette it settled on.
+
+  The five profiles beyond `light` and `dark` are the ones the sibling project
+  `zen-valkyrie` carries, under the same names and mostly the same colours,
+  written in this app's vocabulary. Those two are zen-def's own, unchanged from
+  before the profiles existed, so a settings file that already says `light`
+  paints exactly what it painted. Where a reference colour could not carry its
+  own label — solarized-green on a selected row, a tab colour within 1.1:1 of
+  its page — the colour is lifted, `appearance.go` names the value it replaced,
+  and `appearance_test.go` measures the claim against the two shipped sets on
+  every surface the widgets really paint on. `gray` is the one room with a
+  mid-grey page: black text faded towards it runs out of contrast, so its
+  secondary text fades towards the reference's own muted grey instead.
+
+  This checkout is `cobalt2`: black-on-yellow buttons on a deep blue page. The
+  file is the only way to change it — zen-def has no theme picker, and a zoom
+  you can reach with a key is a different thing from a palette you choose once.
 
 The file is looked for in the portable order: next to the executable, then the
 working directory (which is the repository root when you run
@@ -143,8 +164,9 @@ tree never picks up, or writes, your real settings.
   `theme: auto` therefore reads plain-text settings files, and a desktop that
   keeps its colour scheme only in a binary database (GNOME's dconf) stays
   unreadable: zen-def then says so on stderr and starts light. Writing
-  `"theme": "dark"` is the answer, and `Rebuild`/`Refresh` re-reads the files
-  after you change the desktop theme — nothing watches for the change.
+  `"theme": "dark"` (or any palette name) is the answer, and `Rebuild`/
+  `Refresh` re-reads the files after you change the desktop theme — nothing
+  watches for the change.
 * `.desktop` files are **semantically**, not byte-wise, preserved (key order
   and list terminators are normalised); the byte-exactness promise belongs to
   `mimeapps.list`, which is a human-edited file. An entry whose groups
@@ -221,7 +243,7 @@ internal/desktop/   .desktop parsing and rendering · mimeinfo.cache · icons
 internal/mimeapps/  the registry document · the plans · the registry's file writer
 internal/ui/        all state and all Gio: model.go (types tab),
                     appmodel.go + entryops.go + settings.go (decisions, no gioui),
-                    appearance.go (colour, no gioui), layout.go (the frame,
+                    appearance.go (the palettes, no gioui), layout.go (the frame,
                     zoom and theme sync), scroll.go (wheel multiplier),
                     keys.go (Ctrl +/-/0), types.go apps.go pathbrowser.go
                     entrydialogs.go preview.go icons.go (pixels)

@@ -152,11 +152,11 @@ flowchart LR
 | Package | Owns | Files |
 |---|---|---|
 | `internal/xdg` | `$XDG_*` parsing, defaults, ordered layer/path tables, locale candidates, and what the desktop's own settings files say about light and dark | `xdg.go` `theme.go` |
-| `internal/config` | the settings file: search order (binary dir → CWD → user dir, `portable.dat` stops it), the ranges of `zoom`/`scroll_speed`/`theme`, atomic write-back | `config.go` |
+| `internal/config` | the settings file: search order (binary dir → CWD → user dir, `portable.dat` stops it), the range of `zoom`/`scroll_speed`, the legal `theme` names (`ThemeProfiles`), atomic write-back | `config.go` |
 | `internal/mime` | type→extension, extension→type, ancestry, alias, sniff, human descriptions, role→type presets | `db.go` `globs.go` `sniff.go` `descs.go` `roles.go` |
 | `internal/desktop` | the app catalog (incl. `Exec` reachability), `.desktop`/`mimeinfo.cache`/Xfce-helper **byte rendering** (no IO), icon index | `entry.go` `catalog.go` `render.go` `icon.go` |
 | `internal/mimeapps` | the registry document (load layers, merged view, plan, preview) **and the module's only file writer** (`Write`/`ApplyAll`, used for the registry, the cache, helper files — everything) | `doc.go` `layers.go` `plan.go` `apply.go` |
-| `internal/ui` | everything Gio, all state, all dialogs | `layout.go` `model.go` `settings.go` `appearance.go` `scroll.go` `keys.go` `types.go` `apps.go` `entryops.go` `appmodel.go` `preview.go` `pathbrowser.go` `entrydialogs.go` `icons.go` |
+| `internal/ui` | everything Gio, all state, all dialogs, and the colour each theme name means (`appearance.go`, the only file with theme literals) | `layout.go` `model.go` `settings.go` `appearance.go` `scroll.go` `keys.go` `types.go` `apps.go` `entryops.go` `appmodel.go` `preview.go` `pathbrowser.go` `entrydialogs.go` `icons.go` |
 
 **Why no shared `keyfile`:** `mimeapps.list` needs *byte-exact* re-emission (keep unknown lines, CR, blank lines, comments verbatim — `doc.go`); `.desktop` files are generated from scratch and only *read* with locale/escaping rules (`entry.go`). The two grammars differ (desktop: `[A-Za-z0-9-]` keys, `Name[lang]`, `\` continuations, `\s\t\n` escapes; registry: `key=value` where the key **is** a MIME type). Duplicating ~25 lines of `[Group]`/`k=v` scanning buys an honest contract on each side; a `keyfile`/`utils` package would hide it.
 

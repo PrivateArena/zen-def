@@ -24,8 +24,9 @@ type Config struct {
 	// ScrollSpeed multiplies the wheel's distance. 1.0 is Gio's own step,
 	// which on X11 is 10 pixels per notch — under one row of the app list.
 	ScrollSpeed float64 `json:"scroll_speed"`
-	// Theme is ThemeAuto, ThemeLight or ThemeDark. Auto follows the desktop's
-	// own settings file (see xdg.Env.ColourScheme).
+	// Theme is ThemeAuto, or one of the palette names in ThemeProfiles. Auto
+	// follows the desktop's own settings file (see xdg.Env.ColourScheme) and
+	// becomes ThemeLight or ThemeDark.
 	Theme string `json:"theme"`
 }
 
@@ -47,14 +48,57 @@ const (
 	ScrollSpeedMin     = 1.0
 	ScrollSpeedMax     = 12.0
 
-	ThemeAuto  = "auto"
-	ThemeLight = "light"
-	ThemeDark  = "dark"
+	// ThemeAuto asks the desktop; every other name is a palette the UI owns
+	// (internal/ui/appearance.go). The five beyond light and dark are the
+	// profiles the sibling project's theme.go carries, under the same keys, so
+	// a name written for one zen app means the same room in the other.
+	ThemeAuto          = "auto"
+	ThemeLight         = "light"
+	ThemeDark          = "dark"
+	ThemeGray          = "gray"
+	ThemeMidnight      = "midnight"
+	ThemeSolarizedDark = "solarizeddark"
+	ThemeCobalt2       = "cobalt2"
+	ThemeHighContrast  = "highcontrast"
 
 	appName  = "zen-def"
 	fileName = "config.json"
 	lockName = "portable.dat"
 )
+
+// ThemeProfiles is every palette name the settings file may ask for, in the
+// order the README lists them. ThemeAuto is deliberately absent: it is the one
+// value that does not name a palette, and "painting the auto palette" is
+// nonsense. The UI asserts this list and its colour table agree
+// (internal/ui/appearance_test.go) — one list is a fact, two are a drift risk.
+var ThemeProfiles = []string{
+	ThemeLight, ThemeDark, ThemeGray, ThemeMidnight,
+	ThemeSolarizedDark, ThemeCobalt2, ThemeHighContrast,
+}
+
+// IsTheme reports whether name is one of the palettes in ThemeProfiles.
+func IsTheme(name string) bool {
+	for _, p := range ThemeProfiles {
+		if p == name {
+			return true
+		}
+	}
+	return false
+}
+
+// themeName normalises what the file said into a palette name: lower case, and
+// without the punctuation a human types between two words, so "Cobalt2",
+// "Solarized Dark" and "high-contrast" all mean what they should. A name that
+// still matches nothing comes back normalised anyway; it is sanitise that
+// repairs it, and quotes the spelling the file actually had.
+func themeName(v string) string {
+	n := strings.ToLower(strings.TrimSpace(v))
+	n = strings.NewReplacer("-", "", "_", "", " ", "").Replace(n)
+	if n == "grey" { // the other spelling of the same room
+		n = ThemeGray
+	}
+	return n
+}
 
 // Default is the configuration of a build that has never seen a settings file.
 func Default() Config {
@@ -181,13 +225,17 @@ func (c *Config) sanitise() []string {
 	var notes []string
 	c.Zoom = clampNote(&notes, "zoom", c.Zoom, ZoomMin, ZoomMax, ZoomDefault)
 	c.ScrollSpeed = clampNote(&notes, "scroll_speed", c.ScrollSpeed, ScrollSpeedMin, ScrollSpeedMax, ScrollSpeedDefault)
+	said := c.Theme
+	c.Theme = themeName(c.Theme)
 	switch c.Theme {
-	case "":
+	case "", ThemeAuto:
 		c.Theme = ThemeAuto
-	case ThemeAuto, ThemeLight, ThemeDark:
 	default:
-		notes = append(notes, fmt.Sprintf("settings: theme %q is not one of auto, light, dark; using %s", c.Theme, ThemeAuto))
-		c.Theme = ThemeAuto
+		if !IsTheme(c.Theme) {
+			notes = append(notes, fmt.Sprintf("settings: theme %q is not one of auto, %s; using %s",
+				said, strings.Join(ThemeProfiles, ", "), ThemeAuto))
+			c.Theme = ThemeAuto
+		}
 	}
 	return notes
 }

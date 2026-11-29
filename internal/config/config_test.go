@@ -117,13 +117,87 @@ func TestLoadTakesTheFirstFileThatExists(t *testing.T) {
 
 func TestLoadRepairsAndSaysSo(t *testing.T) {
 	bin := t.TempDir()
-	write(t, filepath.Join(bin, "config.json"), `{"zoom": 40, "scroll_speed": -3, "theme": "midnight"}`)
+	write(t, filepath.Join(bin, "config.json"), `{"zoom": 40, "scroll_speed": -3, "theme": "papaya whipped"}`)
 	cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
 	if cfg.Zoom != ZoomMax || cfg.ScrollSpeed != ScrollSpeedMin || cfg.Theme != ThemeAuto {
 		t.Errorf("not clamped into range: %+v", cfg)
 	}
 	if len(notes) != 3 {
 		t.Fatalf("%d notes (%v), want one per repaired value", len(notes), notes)
+	}
+}
+
+// TestEveryProfileSurvivesTheFile is the settings half of the promise the UI
+// makes: a name the user is allowed to write is a name that comes back out of
+// Load untouched and unwarned. The other half — that every allowed name has
+// colours behind it — is asserted in internal/ui/appearance_test.go.
+func TestEveryProfileSurvivesTheFile(t *testing.T) {
+	for _, name := range append([]string{ThemeAuto}, ThemeProfiles...) {
+		bin := t.TempDir()
+		write(t, filepath.Join(bin, fileName), `{"theme": "`+name+`"}`)
+		cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
+		if cfg.Theme != name {
+			t.Errorf("theme %q came back as %q", name, cfg.Theme)
+		}
+		if len(notes) != 0 {
+			t.Errorf("%d notes for a legal theme name %q: %v", len(notes), name, notes)
+		}
+	}
+}
+
+// TestThemeSpellingIsForgiven is the normaliser: a settings file is hand-edited,
+// and "Solarized Dark" is the same room as "solarizeddark". A name that is only
+// ALMOST right is still repaired and still said out loud — this is about case
+// and punctuation, not about guessing what the user meant.
+func TestThemeSpellingIsForgiven(t *testing.T) {
+	for _, c := range []struct{ said, want string }{
+		{"Cobalt2", ThemeCobalt2},
+		{"  DARK  ", ThemeDark},
+		{"Solarized-Dark", ThemeSolarizedDark},
+		{"HIGH_CONTRAST", ThemeHighContrast},
+		{"Grey", ThemeGray},
+		{"Auto", ThemeAuto},
+		{"midnight blues", ""}, // no palette by that name: sanitise repairs it
+	} {
+		bin := t.TempDir()
+		write(t, filepath.Join(bin, fileName), `{"theme": `+`"`+c.said+`"}`)
+		cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
+		if c.want == "" {
+			if cfg.Theme != ThemeAuto || len(notes) != 1 {
+				t.Errorf("%q: got %q and notes %v, want auto with one note", c.said, cfg.Theme, notes)
+			}
+			continue
+		}
+		if cfg.Theme != c.want {
+			t.Errorf("theme %q = %q, want %q", c.said, cfg.Theme, c.want)
+		}
+		if len(notes) != 0 {
+			t.Errorf("%q needed no repair, got %v", c.said, notes)
+		}
+	}
+}
+
+// TestTheSpellingYouWriteIsNotTheSpellingItKeeps is the other half of a
+// forgiving reader: the file is rewritten with the canonical name the next time
+// ANY setting changes, so "Cobalt2" becomes "cobalt2" because you pressed
+// Ctrl+=. Deliberate — one spelling in the file is what lets the settings note
+// and the file agree — and therefore worth deciding on purpose in a test.
+func TestTheSpellingYouWriteIsNotTheSpellingItKeeps(t *testing.T) {
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, fileName), `{"theme": "Cobalt2", "zoom": 1.1}`)
+	cfg, notes, where := LoadFrom(unrootedEnv(), bin, t.TempDir())
+	if cfg.Theme != ThemeCobalt2 || len(notes) != 0 {
+		t.Fatalf("theme = %q, notes %v", cfg.Theme, notes)
+	}
+	if err := Save(where, cfg); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(where.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"theme": "cobalt2"`) {
+		t.Errorf("the rewritten file kept the typed spelling:\n%s", raw)
 	}
 }
 

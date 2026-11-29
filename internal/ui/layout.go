@@ -26,8 +26,8 @@ type UI struct {
 	ops   op.Ops
 	icons *iconCache
 	// pal is the colour set the window is currently drawn with, refreshed once
-	// per frame from the model's decision (Model.Dark) and handed to every
-	// widget so no drawing code has to ask why it is dark.
+	// per frame from the model's decision (Model.ThemeName) and handed to every
+	// widget so no drawing code has to ask which theme it is or why.
 	pal pal
 
 	tabs  [2]widget.Clickable
@@ -70,10 +70,10 @@ func (u *UI) propagate(p pal) {
 	u.rem.pal = p
 }
 
-// syncTheme is the one place that asks whether the window should be dark, and
-// the only writer of the theme's palette.
+// syncTheme is the one place that asks which palette the window wears, and the
+// only writer of the theme's colours.
 func (u *UI) syncTheme() {
-	p := palFor(u.m.Dark())
+	p := palNamed(u.m.ThemeName())
 	if p == u.pal {
 		return
 	}
