@@ -47,11 +47,44 @@ func (s ExecState) String() string {
 	return "unknown"
 }
 
+// KV is one key/value pair of an ExtraGroup, kept exactly as the file spelled
+// it: Key is the trimmed key token, Value the raw bytes after the first '='
+// (NOT unescaped, NOT re-trimmed) so re-emission is byte-faithful. Raw, when
+// non-empty, is the whole line as the file wrote it — used for the lines the
+// key grammar rejects (no '=', a malformed key), which are kept verbatim
+// rather than dropped (F35: never lose a byte the user wrote).
+type KV struct {
+	Key   string
+	Value string
+	Raw   string
+}
+
+// line returns the file line this pair stands for (no newline).
+func (kv KV) line() string {
+	if kv.Raw != "" {
+		return kv.Raw
+	}
+	return kv.Key + "=" + kv.Value
+}
+
+// ExtraGroup is one group of a .desktop file that is not [Desktop Entry],
+// kept verbatim so RenderEntry can write it back (F35: a re-rendered entry
+// must not drop the [Desktop Action …] groups its Actions= key names).
+// Name is the header text between the brackets exactly as written
+// ("Desktop Action New"); an empty Name means "keys appeared before any group
+// header", which no renderer can place. Keys keeps FILE ORDER and duplicate
+// keys — unlike Entry.Keys, which is a first-value-wins map.
+type ExtraGroup struct {
+	Name string
+	Keys []KV
+}
+
 // Entry is one parsed [Desktop Entry]. Name/GenericName/Comment are resolved
 // for the caller's locale; Keys keeps every unescaped value verbatim so
 // nothing is lost — phase 4b's "edit in place" (Q2/Q3) and the rule "omit
 // TryExec/StartupNotify unless the source entry had them" both need the raw
-// key set.
+// key set. Phase 4c added Extra (the file's other groups, verbatim) and
+// Unrepresentable (why RenderEntry must refuse this one).
 type Entry struct {
 	ID          string // file base name, e.g. "firefox.desktop"
 	SourcePath  string // the file this was read from (Root-prefixed when read via Catalog)
@@ -75,6 +108,16 @@ type Entry struct {
 	// Localized maps a base key to the variant keys found in the file, e.g.
 	// "Name" -> ["Name[th]", "Name[nan_TW@latin]"].
 	Localized map[string][]string
+	// Extra holds every non-[Desktop Entry] group of the file, in the order
+	// they appear, with their keys verbatim (F35). RenderEntry re-emits them
+	// after the [Desktop Entry] block.
+	Extra []ExtraGroup
+	// Unrepresentable names the constructs RenderEntry would have to INVENT
+	// or DROP: keys before any group header, a malformed group header, a
+	// repeated group name. Every entry here is also in Problems; RenderEntry
+	// refuses an entry whose list is non-empty instead of silently changing
+	// the user's bytes.
+	Unrepresentable []string
 	// Problems records malformed lines and spec violations (missing Name,
 	// missing Type, bad boolean…). Catalog keeps such entries and surfaces
 	// the problems; nothing here panics or aborts.
@@ -145,8 +188,11 @@ func kindOf(key string) valueKind {
 // readEntry is the low-level key file reader used by ReadEntryIn and by
 // Catalog. Grammar (plan §4 "why no shared keyfile"):
 //
-//   - [Group] headers; only [Desktop Entry] is typed, other groups
-//     ([Desktop Action …]) are skipped without error;
+//   - [Group] headers; only [Desktop Entry] is typed. Every other group
+//     ([Desktop Action …]) is kept verbatim in Entry.Extra in file order
+//     (F35); a group whose bytes the renderer could not put back (malformed
+//     header, repeated name, keys before any header) is additionally named in
+//     Entry.Unrepresentable, which makes RenderEntry refuse;
 //   - Key=value, key charset [A-Za-z0-9-] plus an optional [locale] or
 //     .vendor suffix (X-Foo.bar[de]);
 //   - "\s \n \t \r \\" unescaping in string values only;
@@ -170,6 +216,8 @@ func readEntry(e xdg.Env, path string) (Entry, error) {
 
 	inDesktop := false // currently inside [Desktop Entry]?
 	seenDesktopGroup := false
+	curExtra := -1                 // index in en.Extra of the group being read (-1: none)
+	groupNames := map[string]int{} // header name -> times seen, for duplicate detection
 	lineNo := 0
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024) // long MimeType= lines exist
@@ -182,13 +230,53 @@ func readEntry(e xdg.Env, path string) (Entry, error) {
 		}
 		if strings.HasPrefix(trimmed, "[") {
 			if !strings.HasSuffix(trimmed, "]") {
-				en.Problems = append(en.Problems, fmt.Sprintf("line %d: malformed group header %q", lineNo, trimmed))
+				msg := fmt.Sprintf("line %d: malformed group header %q", lineNo, trimmed)
+				en.Problems = append(en.Problems, msg)
+				// Keep the following keys' bytes: they belong to this header,
+				// which no renderer can re-emit, so the entry is refused.
+				en.Unrepresentable = append(en.Unrepresentable, msg+" (cannot be re-emitted as a group)")
+				en.Extra = append(en.Extra, ExtraGroup{Name: trimmed})
+				curExtra = len(en.Extra) - 1
+				inDesktop = false
 				continue
 			}
-			inDesktop = trimmed == "[Desktop Entry]"
-			if inDesktop {
-				seenDesktopGroup = true
+			name := trimmed[1 : len(trimmed)-1]
+			if name == "Desktop Entry" {
+				if seenDesktopGroup {
+					// The keys merge into Keys as before (first value wins), but
+					// re-emitting one canonical header would DROP a group.
+					msg := fmt.Sprintf("line %d: duplicate [Desktop Entry] group", lineNo)
+					en.Problems = append(en.Problems, msg)
+					en.Unrepresentable = append(en.Unrepresentable, msg)
+				}
+				inDesktop, seenDesktopGroup, curExtra = true, true, -1
+				continue
 			}
+			if groupNames[name] > 0 {
+				msg := fmt.Sprintf("line %d: duplicate group %q", lineNo, trimmed)
+				en.Problems = append(en.Problems, msg)
+				en.Unrepresentable = append(en.Unrepresentable, msg+" (a second group of the same name is not re-emittable)")
+			}
+			groupNames[name]++
+			en.Extra = append(en.Extra, ExtraGroup{Name: name})
+			curExtra = len(en.Extra) - 1
+			inDesktop = false
+			continue
+		}
+		if !inDesktop {
+			// A non-[Desktop Entry] group — or the orphan keys before any
+			// header, which land in the group named "" and make the entry
+			// unrenderable (F35: keep the bytes, refuse to guess).
+			if curExtra < 0 {
+				en.Extra = append(en.Extra, ExtraGroup{})
+				curExtra = len(en.Extra) - 1
+				msg := fmt.Sprintf("line %d: keys before any group header", lineNo)
+				en.Problems = append(en.Problems, msg)
+				en.Unrepresentable = append(en.Unrepresentable, msg+" (RenderEntry cannot know which group they belong to)")
+			}
+			kv, problems := extraKV(trimmed, lineNo)
+			en.Problems = append(en.Problems, problems...)
+			en.Extra[curExtra].Keys = append(en.Extra[curExtra].Keys, kv)
 			continue
 		}
 		if !strings.Contains(trimmed, "=") {
@@ -203,9 +291,6 @@ func readEntry(e xdg.Env, path string) (Entry, error) {
 			continue
 		}
 		kind := kindOf(base)
-		if !inDesktop {
-			continue // keys of other groups are parsed, then dropped
-		}
 		if _, dup := en.Keys[key]; dup {
 			en.Problems = append(en.Problems, fmt.Sprintf("line %d: duplicate key %q (first value kept)", lineNo, key))
 			continue
@@ -274,6 +359,26 @@ func readEntry(e xdg.Env, path string) (Entry, error) {
 	return en, nil
 }
 
+// extraKV turns one line of a non-[Desktop Entry] group into a pair that
+// reproduces the line byte-for-byte, reporting the same Problems the
+// [Desktop Entry] path reports for it (a line without '=', a key the spec
+// grammar rejects). A malformed line is kept whole in KV.Raw rather than
+// dropped; a duplicate key inside an extra group is simply kept twice — the
+// group is re-emitted verbatim, so nothing needs to be resolved.
+func extraKV(line string, lineNo int) (KV, []string) {
+	key, value, found := strings.Cut(line, "=")
+	if !found {
+		return KV{Raw: line}, []string{fmt.Sprintf("line %d: malformed line %q", lineNo, line)}
+	}
+	key = strings.TrimSpace(key)
+	if _, _, bad := splitKey(key); bad != "" {
+		return KV{Raw: line}, []string{fmt.Sprintf("line %d: %s", lineNo, bad)}
+	}
+	return KV{Key: key, Value: value}, nil
+}
+
+// baseName strips the directory from a path, leaving the file name, and
+// returns the file's base name.
 func baseName(p string) string {
 	if i := strings.LastIndexByte(p, '/'); i >= 0 {
 		return p[i+1:]

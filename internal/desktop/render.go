@@ -171,7 +171,9 @@ func BuildExec(binary string, args string) string {
 //	Icon, Exec, TryExec, Path, StartupNotify, Terminal, NoDisplay, Hidden,
 //	MimeType, Categories, Keywords,
 //	then every remaining key of Entry.Keys sorted byte-wise (X- vendor keys,
-//	NotShowIn, Actions, Version, …), then locale variants of other keys.
+//	NotShowIn, Actions, Version, …), then locale variants of other keys;
+//	then every Entry.Extra group in file order, separated by a blank line
+//	and written verbatim (phase 4c, F35).
 //
 // Emission rules:
 //
@@ -179,18 +181,26 @@ func BuildExec(binary string, args string) string {
 //     parser) is re-emitted, so parse→render→parse is key/value-set
 //     identical (TestEncodeIdentity) — edit-in-place (Q2) loses nothing;
 //   - keys with no source (a fresh wizard entry, Keys empty) come from the
-//     struct fields instead: Type defaults to Application;
+//     struct fields instead: Type defaults to Application; a fresh entry has
+//     no Entry.Extra, so it renders exactly one group;
 //   - MimeType= and Categories= are re-terminated ("a;b;c;") and MimeType is
 //     normalised (lowercase) — the spec's canonical list form;
 //   - Terminal/NoDisplay/Hidden appear only when true or when the source had
 //     them; TryExec and StartupNotify only when the source had them (§5.3);
 //   - string and locale values are re-escaped (\s \n \t \r \\), Exec is
-//     re-quoted per renderExec;
-//   - LF line endings, one trailing newline, no comments, no blank lines;
-//   - groups other than [Desktop Entry] (e.g. [Desktop Action …]) are NOT in
-//     Entry at all (phase 4a drops them), so they are not re-emitted.
+//     re-quoted per renderExec; extra-group values are written verbatim (the
+//     parser stored them already escaped — escaping again would double every
+//     backslash and change the value);
+//   - LF line endings, one trailing newline, no comments, no blank lines
+//     except the one before each re-emitted extra group;
+//   - an entry whose Extra/Unrepresentable carry something this renderer
+//     would have to invent or drop is REFUSED with an error (F35: never
+//     silently lose a byte the user wrote).
 func RenderEntry(e Entry) ([]byte, error) {
 	if err := validateID(e.ID); err != nil {
+		return nil, err
+	}
+	if err := checkRepresentable(e); err != nil {
 		return nil, err
 	}
 	fresh := len(e.Keys) == 0 // a wizard entry carries no source keys
@@ -326,7 +336,45 @@ func RenderEntry(e Entry) ([]byte, error) {
 			emitStr(k, v)
 		}
 	}
+	// 8. The file's other groups, verbatim, in the order they were read
+	// (F35): [Desktop Action …] and friends. Values are written exactly as the
+	// parser stored them, which is exactly as the source had them.
+	for _, g := range e.Extra {
+		b.WriteString("\n[")
+		b.WriteString(g.Name)
+		b.WriteString("]\n")
+		for _, kv := range g.Keys {
+			b.WriteString(kv.line())
+			b.WriteByte('\n')
+		}
+	}
 	return b.Bytes(), nil
+}
+
+// checkRepresentable is RenderEntry's refusal rule (F35): it errors on any
+// entry that carries bytes the renderer could not put back exactly — the
+// parser's Unrepresentable list (keys before any group header, a malformed
+// group header, a repeated group name) plus the shapes a hand-built Entry can
+// hold but no file can round-trip through this renderer (a group with no
+// name, a second [Desktop Entry], a group name carrying brackets or a
+// newline). Refusing is the point: the alternative is dropping or inventing
+// a byte the user wrote.
+func checkRepresentable(e Entry) error {
+	if len(e.Unrepresentable) > 0 {
+		return fmt.Errorf("desktop entry %s: %d construct(s) this renderer would have to invent or drop: %s",
+			e.ID, len(e.Unrepresentable), strings.Join(e.Unrepresentable, "; "))
+	}
+	for _, g := range e.Extra {
+		switch {
+		case g.Name == "":
+			return fmt.Errorf("desktop entry %s: extra group with no name (keys before any group header?)", e.ID)
+		case g.Name == "Desktop Entry":
+			return fmt.Errorf("desktop entry %s: extra group repeats [Desktop Entry]", e.ID)
+		case strings.ContainsAny(g.Name, "[]\n\r"):
+			return fmt.Errorf("desktop entry %s: group name %q is not re-emittable as a header", e.ID, g.Name)
+		}
+	}
+	return nil
 }
 
 // mimeList converts the parsed types back to plain strings for emitList.
@@ -460,6 +508,29 @@ func listHas(hay []string, needle string) bool {
 	return false
 }
 
+// removeID drops one id from a list, keeping the order of the rest.
+func removeID(hay []string, needle string) []string {
+	out := hay[:0:0]
+	for _, h := range hay {
+		if h != needle {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// insertSorted puts an id into a filename-ordered list at its sorted position,
+// which is the order update-desktop-database emits in (F36) — appending would
+// make our bytes differ from the tool's.
+func insertSorted(list []string, id string) []string {
+	i := sort.SearchStrings(list, id)
+	out := make([]string, 0, len(list)+1)
+	out = append(out, list[:i]...)
+	out = append(out, id)
+	out = append(out, list[i:]...)
+	return out
+}
+
 // RenderMIMECache produces the exact bytes of the `mimeinfo.cache` that
 // `update-desktop-database <dir>` writes (F10, F19: without this file the
 // entry is invisible to every GLib consumer). dir must already be
@@ -474,12 +545,50 @@ func listHas(hay []string, needle string) bool {
 // F19); remaining ids keep the tool's filename order. A directory with no
 // MIME-declaring entry yields the header line alone, like the tool.
 func RenderMIMECache(e xdg.Env, dir string, ids []string) ([]byte, error) {
+	return renderCache(e, dir, ids, nil, nil)
+}
+
+// RenderMIMECacheChange is RenderMIMECache for a directory that is about to
+// change: add names the types an id WILL declare (a registration: the file is
+// not on disk yet when the plan is made) and drop names the ids that are about
+// to disappear (a removal, where the scan would still see the file). The type
+// order, the id order and the terminators are the same renderer's, so the
+// bytes still match what update-desktop-database writes afterwards (F36).
+//
+// add is keyed by desktop id; drop is a list of ids. Both may be nil/empty, in
+// which case the result is byte-identical to RenderMIMECache.
+func RenderMIMECacheChange(e xdg.Env, dir string, priority []string, add map[string][]mime.Type, drop []string) ([]byte, error) {
+	return renderCache(e, dir, priority, add, drop)
+}
+
+// renderCache is the one implementation of the cache format, so the "about to
+// change" variant cannot drift from the plain one.
+func renderCache(e xdg.Env, dir string, priority []string, add map[string][]mime.Type, drop []string) ([]byte, error) {
 	byType, err := dirMIMETypes(e, dir)
 	if err != nil {
 		return nil, err
 	}
+	for _, id := range drop {
+		for t, list := range byType {
+			next := removeID(list, id)
+			if len(next) == 0 {
+				delete(byType, t) // nothing claims the type any more
+				continue
+			}
+			byType[t] = next
+		}
+	}
+	for id, types := range add {
+		for _, t := range types {
+			key := string(mime.Normalize(t))
+			if key == "" || listHas(byType[key], id) {
+				continue
+			}
+			byType[key] = insertSorted(byType[key], id)
+		}
+	}
 	rank := map[string]int{}
-	for i, id := range ids {
+	for i, id := range priority {
 		if _, dup := rank[id]; !dup {
 			rank[id] = i
 		}

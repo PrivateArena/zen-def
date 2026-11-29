@@ -46,10 +46,13 @@ func TestEncodeIdentity(t *testing.T) {
 		classes[class] = append(classes[class], sample{file, key, a, b})
 	}
 
-	var byteIdent, semIdent int
+	var byteIdent, semIdent, withExtra int
 	hard := 0
 	for _, a := range apps {
 		orig := a.Entry()
+		if len(orig.Extra) > 0 {
+			withExtra++
+		}
 		out, err := RenderEntry(orig)
 		if err != nil {
 			t.Errorf("RenderEntry(%s): %v", a.ID, err)
@@ -74,7 +77,9 @@ func TestEncodeIdentity(t *testing.T) {
 		}
 		for _, d := range diffs {
 			record(d.class, a.ID, d.key, d.a, d.b)
-			if d.class == "key-missing" || d.class == "key-extra" || d.class == "value-changed" || d.class == "list-changed" {
+			switch d.class {
+			case "key-missing", "key-extra", "value-changed", "list-changed",
+				"group-count", "group-missing", "group-order":
 				hard++
 			}
 		}
@@ -85,7 +90,8 @@ func TestEncodeIdentity(t *testing.T) {
 		names = append(names, c)
 	}
 	sort.Strings(names)
-	t.Logf("ENCODE IDENTITY: parsed=%d byte-identical=%d semantic-identical=%d", rep.Parsed, byteIdent, semIdent)
+	t.Logf("ENCODE IDENTITY: parsed=%d byte-identical=%d semantic-identical=%d entries-with-extra-groups=%d",
+		rep.Parsed, byteIdent, semIdent, withExtra)
 	for _, c := range names {
 		s := classes[c]
 		t.Logf("  class %-16s %4d occurrence(s), e.g. %s key %q: %q -> %q", c, len(s), s[0].file, s[0].key, truncate(s[0].a), truncate(s[0].b))
@@ -106,9 +112,12 @@ type diff struct{ class, key, a, b string }
 
 // semanticDiff compares two parsed entries the way the identity contract
 // means it: same key set, and every value either identical or a canonical
-// re-spelling of the same parsed meaning.
+// re-spelling of the same parsed meaning. Since 4c that includes the file's
+// OTHER groups ([Desktop Action …]), which have no canonical re-spelling: any
+// difference there is a hard class (F35).
 func semanticDiff(orig, back Entry) []diff {
 	var out []diff
+	out = append(out, extraDiff(orig, back)...)
 	check := func(k string) {
 		ov, ook := orig.Keys[k]
 		bv, bok := back.Keys[k]
@@ -182,6 +191,54 @@ func keySetDiff(orig, back Entry) []string {
 			continue
 		}
 		out = append(out, fmt.Sprintf("%s: %s %q -> %q", d.class, d.key, d.a, d.b))
+	}
+	return out
+}
+
+// groupLines is one extra group rendered back to the file lines it stands
+// for (header first): the round-trip contract compares spelling, order and
+// raw values, not a normalised view of them.
+func groupLines(g ExtraGroup) []string {
+	out := make([]string, 0, len(g.Keys)+1)
+	out = append(out, "["+g.Name+"]")
+	for _, kv := range g.Keys {
+		out = append(out, kv.line())
+	}
+	return out
+}
+
+// extraDiff compares the non-[Desktop Entry] groups of two parsed entries:
+// the same groups in the same order, each with the same keys in the same
+// order and the same raw values. Every class it reports is a hard one — a
+// group or a key that came back different.
+func extraDiff(orig, back Entry) []diff {
+	var out []diff
+	if len(orig.Extra) != len(back.Extra) {
+		out = append(out, diff{"group-count", "groups",
+			fmt.Sprint(len(orig.Extra)), fmt.Sprint(len(back.Extra))})
+	}
+	for i, a := range orig.Extra {
+		if i >= len(back.Extra) {
+			out = append(out, diff{"group-missing", a.Name, "", ""})
+			continue
+		}
+		b := back.Extra[i]
+		if a.Name != b.Name {
+			out = append(out, diff{"group-order", a.Name, b.Name, ""})
+			continue
+		}
+		la, lb := groupLines(a), groupLines(b)
+		for j, x := range la {
+			switch {
+			case j >= len(lb):
+				out = append(out, diff{"key-missing", a.Name, x, ""})
+			case x != lb[j]:
+				out = append(out, diff{"value-changed", a.Name, x, lb[j]})
+			}
+		}
+		for j := len(la); j < len(lb); j++ {
+			out = append(out, diff{"key-extra", a.Name, "", lb[j]})
+		}
 	}
 	return out
 }

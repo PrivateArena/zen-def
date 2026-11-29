@@ -57,8 +57,8 @@ func TestRenderMIMECacheMatchesTool(t *testing.T) {
 // the wizard golden and a few synthetic entries must produce zero errors
 // (warnings tolerated — the spec's registry is stricter than real life), and
 // re-rendering a REAL entry must not introduce an error the source did not
-// already have (dropped [Desktop Action] groups notwithstanding — that loss
-// is phase 4a's Entry shape and shows up here as a class, reported).
+// already have. Since 4c an entry's [Desktop Action …] groups are re-emitted,
+// so Actions= no longer dangles and no exception is needed (F35).
 func TestValidateGeneratedAllFixtures(t *testing.T) {
 	if testing.Short() {
 		t.Skip("-short: oracle comparison")
@@ -128,13 +128,6 @@ func TestValidateGeneratedAllFixtures(t *testing.T) {
 		newErrs := validateWith(t, tool, "rend-"+base, out)
 		for _, e := range newErrs {
 			if !inList(origErrs, e) {
-				// The known, phase-4a-shaped exception: Actions= survives but
-				// its [Desktop Action …] group does not, so validate now sees a
-				// dangling reference the source did not have.
-				if strings.Contains(e, "Action") && strings.Contains(base, "alacritty") {
-					t.Logf("KNOWN LOSS: %s: render dropped the [Desktop Action] group: %s", base, e)
-					continue
-				}
 				t.Errorf("rendered %s gained a validate error the source did not have:\n  %s\n(source errors:\n  %s)",
 					base, e, strings.Join(origErrs, "\n  "))
 			}
