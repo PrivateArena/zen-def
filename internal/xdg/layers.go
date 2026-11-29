@@ -29,6 +29,13 @@ const (
 	LayerDataApps
 	// LayerDefaults is a vendor defaults.list: never user-writable.
 	LayerDefaults
+	// LayerUserApps is $DataHome/applications: the directory a registered
+	// portable .desktop is written into (plan T1), and the first place the
+	// catalog is read from.
+	LayerUserApps
+	// LayerSystemApps is <dir>/applications from $XDG_DATA_DIRS: read-only
+	// for us (system directories need root).
+	LayerSystemApps
 )
 
 // String implements fmt.Stringer for badges and test output.
@@ -46,6 +53,10 @@ func (k LayerKind) String() string {
 		return "data-apps"
 	case LayerDefaults:
 		return "defaults"
+	case LayerUserApps:
+		return "user-apps"
+	case LayerSystemApps:
+		return "system-apps"
 	}
 	return "unknown"
 }
@@ -77,12 +88,6 @@ const (
 	registrySuffix = "-mimeapps.list"
 	defaultsName   = "defaults.list"
 
-	// glibHardcodedShadow is the desktop GLib falls back to when it has
-	// nothing better to go on: g_get_current_desktop() answers "xfce" from
-	// Xdg/CurrentDesktop and friends, so xfce-mimeapps.list is read even with
-	// XDG_CURRENT_DESKTOP unset, which xdg-mime is not (F22, executed).
-	glibHardcodedShadow = "xfce"
-
 	// appsSubdir / mimeSubdir / iconsSubdir / pixmapsSubdir are the fixed
 	// directory names under a data directory.
 	appsSubdir    = "applications"
@@ -94,8 +99,8 @@ const (
 )
 
 // DesktopIDPart is the first ':'-separated token of XDG_CURRENT_DESKTOP,
-// lower-cased: "XFCE" -> "xfce". "" when the variable is unset, in which case
-// there is no session shadow file to read (but see F22 in ShadowRegistries).
+// lower-cased: "XFCE" -> "xfce". "" when the variable is unset or empty,
+// which means there is NO session shadow file at all (F22, corrected).
 func (e Env) DesktopIDPart() string {
 	if len(e.CurrentDesktop) == 0 {
 		return ""
@@ -112,14 +117,22 @@ func (e Env) SessionType() string { return e.sessionType }
 // locations (legacy, data dirs, defaults) are listed only when the file is
 // really there, so the table stays readable on a bare system.
 //
-// Order (plan §5.1 / F15, and the F22 correction):
+// Order (plan §5.1, F15 as corrected by F22/F25/F26 — leftmost wins
+// everywhere, nothing is reversed):
 //
-//  1. $ConfigHome/<desktop>-mimeapps.list   LayerShadowRegistry
+//  1. $ConfigHome/<desktop>-mimeapps.list   LayerShadowRegistry (only when
+//     XDG_CURRENT_DESKTOP is set and non-empty — F22)
 //  2. $ConfigHome/mimeapps.list              LayerUser
-//  3. $XDG_CONFIG_DIRS (reversed)            LayerConfigDirs
+//  3. $ConfigDirs[i]/[<prefix>]mimeapps.list, i left to right  LayerConfigDirs
 //  4. $DataHome/applications/mimeapps.list   LayerLegacy
-//  5. $DataDirs/applications/mimeapps.list   LayerDataApps
-//  6. defaults.list                           LayerDefaults
+//  5. $DataHome/applications/defaults.list, then
+//     $DataDirs[i]/applications/[<prefix>]defaults.list, left to right  LayerDefaults
+//  6. $DataDirs[i]/applications/mimeapps.list, i left to right   LayerDataApps
+//
+// A *-mimeapps.list for a DIFFERENT desktop than the session is dormant
+// (F22): it is reported by ShadowRegistries as a note but never becomes a
+// layer here. defaults.list is never read from $XDG_CONFIG_DIRS (F26), so
+// that location is deliberately not a layer either.
 func (e Env) RegistryLayers() []Layer {
 	var out []Layer
 	seen := make(map[string]bool)
@@ -139,12 +152,14 @@ func (e Env) RegistryLayers() []Layer {
 		out = append(out, Layer{Path: e.ResolvePath(clean), Kind: kind, Writable: writable})
 	}
 
-	// 1. the session shadow. With XDG_CURRENT_DESKTOP unset GLib still reads
-	// xfce-mimeapps.list (F22), so that file is the shadow layer then as well.
+	// 1. the session shadow. It is a layer only when XDG_CURRENT_DESKTOP is
+	// set and non-empty (F22, corrected): with the variable unset neither
+	// GLib nor xdg-mime reads any *-mimeapps.list, and there is no "xfce"
+	// fallback — the old one was a measurement error. The file itself may be
+	// missing: it is still the layer the session would use the moment it
+	// appears (F7), so it is kept for provenance.
 	if part := e.DesktopIDPart(); part != "" {
 		add(RegistryPath(e.ConfigHome, part), LayerShadowRegistry, true, true)
-	} else if e.ConfigHome != "" {
-		add(RegistryPath(e.ConfigHome, glibHardcodedShadow), LayerShadowRegistry, true, false)
 	}
 
 	// 2. the user registry: the file we always write.
@@ -152,32 +167,36 @@ func (e Env) RegistryLayers() []Layer {
 		add(filepath.Join(e.ConfigHome, registryName), LayerUser, true, true)
 	}
 
-	// 3. $XDG_CONFIG_DIRS, reversed: the highest index wins (plan §5.1).
-	for i := len(e.ConfigDirs) - 1; i >= 0; i-- {
-		dir := e.ConfigDirs[i]
+	// 3. $XDG_CONFIG_DIRS left to right: the leftmost dir wins (F25), and
+	// inside one dir the prefixed file beats the plain one.
+	for _, dir := range e.ConfigDirs {
 		if e.MenuPrefix != "" {
 			add(filepath.Join(dir, strings.ToLower(e.MenuPrefix)+registryName), LayerConfigDirs, false, false)
 		}
 		add(filepath.Join(dir, registryName), LayerConfigDirs, false, true)
 	}
 
-	// 4./5. the deprecated user file, then each data directory's applications
-	// file. DataDirs starts with DataHome, so 5 never repeats 4.
+	// 4. the deprecated user file (F4), listed only when it is really there.
 	add(filepath.Join(e.DataHome, appsSubdir, registryName), LayerLegacy, false, false)
+
+	// 5. vendor defaults (F26): the user data home first, then every data
+	// directory left to right, <prefix>defaults.list before defaults.list.
+	// DataDirs starts with DataHome, so the plain user file added first is
+	// never repeated; a prefixed user file, if one exists, slots in at the
+	// head of the data-dir pass. Nothing under $XDG_CONFIG_DIRS belongs in
+	// this block: neither GLib nor xdg-mime reads it (F26).
+	add(filepath.Join(e.DataHome, appsSubdir, defaultsName), LayerDefaults, false, false)
 	for _, dir := range e.DataDirs {
-		add(filepath.Join(dir, appsSubdir, registryName), LayerDataApps, false, false)
+		if e.MenuPrefix != "" {
+			add(filepath.Join(dir, appsSubdir, strings.ToLower(e.MenuPrefix)+defaultsName), LayerDefaults, false, false)
+		}
+		add(filepath.Join(dir, appsSubdir, defaultsName), LayerDefaults, false, false)
 	}
 
-	// 6. vendor defaults: $XDG_CONFIG_DIRS reversed, then the data directories
-	// reversed, both per plan §5.1 and xdg-mime's read chain (F15).
-	for i := len(e.ConfigDirs) - 1; i >= 0; i-- {
-		add(filepath.Join(e.ConfigDirs[i], appsSubdir, defaultsName), LayerDefaults, false, false)
-	}
-	for i := len(e.DataDirs) - 1; i >= 0; i-- {
-		if e.MenuPrefix != "" {
-			add(filepath.Join(e.DataDirs[i], appsSubdir, strings.ToLower(e.MenuPrefix)+defaultsName), LayerDefaults, false, false)
-		}
-		add(filepath.Join(e.DataDirs[i], appsSubdir, defaultsName), LayerDefaults, false, false)
+	// 6. each data directory's applications file, left to right. DataDirs
+	// starts with DataHome, whose file was layer 4, so 6 never repeats 4.
+	for _, dir := range e.DataDirs {
+		add(filepath.Join(dir, appsSubdir, registryName), LayerDataApps, false, false)
 	}
 
 	return out
@@ -203,13 +222,15 @@ type Shadow struct {
 }
 
 // ShadowRegistries lists the desktop-specific registry files that shadow
-// $ConfigHome/mimeapps.list: glob($ConfigHome/*-mimeapps.list) ∪
-// {xfce-mimeapps.list}. The xfce entry is in the candidate set unconditionally
-// because GLib reads it even with XDG_CURRENT_DESKTOP unset while xdg-mime does
-// not (F22) — a "warn only when the env var mentions it" rule would miss the
-// one case that bites on an Xfce box.
+// $ConfigHome/mimeapps.list: every existing $ConfigHome/*-mimeapps.list
+// (F22, corrected: a file only shadows when XDG_CURRENT_DESKTOP names its
+// desktop, so there is no unconditional "xfce" candidate — the old hardcoded
+// entry rested on the measurement error F22 retracts).
 //
 // Only files that exist are reported: a shadow you do not have cannot win.
+// A file that exists but names a different desktop is dormant: reported with
+// Wins == false and a Why that names the desktop under which it would wake
+// up; it never enters RegistryLayers.
 func (e Env) ShadowRegistries() []Shadow {
 	if e.ConfigHome == "" {
 		return nil
@@ -226,11 +247,6 @@ func (e Env) ShadowRegistries() []Shadow {
 				names[strings.ToLower(strings.TrimSuffix(n, registrySuffix))] = true
 			}
 		}
-	}
-	// F22: xfce-mimeapps.list counts even when the glob missed it and no
-	// session desktop asks for it.
-	if e.exists(filepath.Join(e.ConfigHome, glibHardcodedShadow+registrySuffix)) {
-		names[glibHardcodedShadow] = true
 	}
 	if len(names) == 0 {
 		return nil
@@ -255,46 +271,70 @@ func (e Env) ShadowRegistries() []Shadow {
 	return out
 }
 
-// shadowVerdict applies the two-consumer rule of F22 to one shadow file.
+// shadowVerdict applies the two-consumer rule of F22 (corrected) to one
+// shadow file: both GLib and xdg-mime read exactly one desktop-specific
+// file, and only when XDG_CURRENT_DESKTOP is set and non-empty; any other
+// *-mimeapps.list is dormant.
 func (e Env) shadowVerdict(desktop, part string) (bool, string) {
 	name := desktop + registrySuffix
-	switch {
-	case part != "" && desktop == part:
+	if part != "" && desktop == part {
 		return true, fmt.Sprintf(
-			"%s is the session desktop: both GLib and xdg-mime read %s, and it shadows %s. "+
+			"%s is the session desktop file: both GLib and xdg-mime read %s, and it shadows %s. "+
 				"Writing only %s would not change what opens this type.",
 			part, name, registryName, registryName)
-	case desktop == glibHardcodedShadow && part == "":
-		return false, fmt.Sprintf(
-			"XDG_CURRENT_DESKTOP is unset: GLib still reads %s (hardcoded Xfce fallback, F22) "+
-				"and would use it, while xdg-mime reads %s only. Consumers disagree.",
-			name, registryName)
-	case desktop == glibHardcodedShadow:
-		return false, fmt.Sprintf(
-			"GLib reads %s anyway (hardcoded Xfce fallback, F22); xdg-mime does not, "+
-				"because the session desktop is %q. Consumers disagree.", name, part)
-	default:
-		return false, fmt.Sprintf(
-			"%s is read only when it names the session desktop (currently %q); "+
-				"neither GLib nor xdg-mime looks at it right now.", name, part)
 	}
+	session := "XDG_CURRENT_DESKTOP is unset"
+	if part != "" {
+		session = fmt.Sprintf("the session desktop is %q", part)
+	}
+	return false, fmt.Sprintf(
+		"%s is dormant: %s, and both GLib and xdg-mime read a desktop-specific file only when "+
+			"XDG_CURRENT_DESKTOP names %q; neither looks at it right now. It would shadow %s the "+
+			"moment a %s session starts.",
+		name, session, desktop, registryName, desktop)
 }
 
 // EffectiveWriteTargets are the files a plan may have to touch to actually
-// change behaviour: our registry, plus every shadow that at least one consumer
-// reads for this session (so the preview can offer the same patch against it,
-// D16). Order is the order a writer should follow.
+// change behaviour: our registry, plus the shadow that beats it for this
+// session (so the preview can offer the same patch against it, D16). A
+// dormant shadow — one that no running consumer reads — is not offered.
+// Order is the order a writer should follow.
 func (e Env) EffectiveWriteTargets() []string {
 	var out []string
 	if p := e.RegistryWriteTarget(); p != "" {
 		out = append(out, p)
 	}
-	part := e.DesktopIDPart()
 	for _, s := range e.ShadowRegistries() {
-		readBySomeone := s.Wins || s.Desktop == glibHardcodedShadow || (part != "" && s.Desktop == part)
-		if readBySomeone && s.Path != "" && !contains(out, s.Path) {
+		if s.Wins && s.Path != "" && !contains(out, s.Path) {
 			out = append(out, s.Path)
 		}
+	}
+	return out
+}
+
+// ApplicationsDirs lists the .desktop directories, user first: $DataHome/
+// applications (kind LayerUserApps — where a registered portable entry is
+// written, T1), then every $DataDir/applications (kind LayerSystemApps),
+// leftmost = highest precedence (F25). Paths are Root-prefixed. Existence is
+// NOT required: the catalog globs "*.desktop" and an absent directory simply
+// yields nothing (plan §4: read order mirrors the reader's own precedence).
+func (e Env) ApplicationsDirs() []Layer {
+	var out []Layer
+	seen := make(map[string]bool)
+	add := func(dir string, kind LayerKind, writable bool) {
+		if dir == "" {
+			return
+		}
+		p := filepath.Join(dir, appsSubdir)
+		if seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, Layer{Path: e.ResolvePath(p), Kind: kind, Writable: writable})
+	}
+	add(e.DataHome, LayerUserApps, true)
+	for _, dir := range e.DataDirs {
+		add(dir, LayerSystemApps, false)
 	}
 	return out
 }

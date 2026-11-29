@@ -312,7 +312,14 @@ func TestLoadUnderRootPrefixesEverything(t *testing.T) {
 }
 
 func TestNoHomeIsNotFatal(t *testing.T) {
+	// The fixture root keeps exists() off the real filesystem: a layer table
+	// that depended on whether the HOST ships /usr/share/applications/defaults.list
+	// would not be a unit test (plan F26: this box ships none).
+	root := t.TempDir()
 	e := FromEnvLookup(lookup(map[string]string{"XDG_CURRENT_DESKTOP": "XFCE"}), "", nil)
+	e.Root = root
+	unrooted := e
+	unrooted.Root = ""
 
 	if e.Valid() {
 		t.Error("Valid() = true without $HOME, want false")
@@ -330,25 +337,24 @@ func TestNoHomeIsNotFatal(t *testing.T) {
 		t.Errorf("EffectiveWriteTargets = %q, want none", got)
 	}
 
-	// Nothing panics, and the only layers left are the system ones.
+	// Nothing panics, and the only layers left are the system ones. Without
+	// $HOME there is no config home, so the session shadow has no place to
+	// live and is not a layer either.
 	layers := e.RegistryLayers()
+	rel := make([]string, 0, len(layers))
 	for _, l := range layers {
 		if l.Writable {
 			t.Errorf("layer %s is writable without $HOME", l.Path)
 		}
-		if !strings.HasPrefix(l.Path, "/etc/xdg") {
+		r := strings.TrimPrefix(l.Path, root)
+		if !strings.HasPrefix(r, "/etc/xdg") {
 			t.Errorf("layer %q should not exist without $HOME", l.Path)
 		}
+		rel = append(rel, filepath.ToSlash(r))
 	}
-	failList(t, "layers without HOME", func() []string {
-		out := make([]string, len(layers))
-		for i, l := range layers {
-			out[i] = l.Path
-		}
-		return out
-	}(), []string{"/etc/xdg/mimeapps.list"})
+	failList(t, "layers without HOME", rel, []string{"/etc/xdg/mimeapps.list"})
 
-	failList(t, "MimeDirs without HOME", e.MimeDirs(), []string{"/usr/local/share/mime", "/usr/share/mime"})
+	failList(t, "MimeDirs without HOME", unrooted.MimeDirs(), []string{"/usr/local/share/mime", "/usr/share/mime"})
 	for _, p := range e.IconDirs() {
 		if strings.Contains(p, "/home/") {
 			t.Errorf("IconDirs leaked a home path: %q", p)
@@ -358,10 +364,13 @@ func TestNoHomeIsNotFatal(t *testing.T) {
 		t.Errorf("DesktopIDPart = %q, want xfce", e.DesktopIDPart())
 	}
 	failList(t, "LocaleCandidates without HOME", e.LocaleCandidates(), []string{"en_US", "C"})
-	if got := e.ResolvePath("/usr/share"); got != "/usr/share" {
+	if got := e.ResolvePath("/usr/share"); got != filepath.Join(root, "usr/share") {
+		t.Errorf("ResolvePath with a root = %q", got)
+	}
+	if got := unrooted.ResolvePath("/usr/share"); got != "/usr/share" {
 		t.Errorf("ResolvePath without a root = %q", got)
 	}
-	if got := e.ResolvePath(""); got != "" {
+	if got := unrooted.ResolvePath(""); got != "" {
 		t.Errorf(`ResolvePath("") = %q`, got)
 	}
 
@@ -374,6 +383,7 @@ func TestNoHomeIsNotFatal(t *testing.T) {
 	_ = zero.ShadowRegistries()
 	_ = zero.IconDirs()
 	_ = zero.MimeDirs()
+	_ = zero.ApplicationsDirs()
 	_ = zero.LocaleCandidates()
 	_ = zero.EffectiveWriteTargets()
 	_ = zero.DesktopIDPart()
