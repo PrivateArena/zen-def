@@ -136,7 +136,7 @@ func (u *UI) tabButton(t Tab, i int) layout.Widget {
 		b.CornerRadius = unit.Dp(4)
 		if u.m.Tab() != t {
 			b.Background = mix(u.th.Palette.Bg, u.th.Palette.Fg, 0.10)
-			b.Color = fade(u.th.Palette.Fg, 0.35)
+			b.Color = fade(u.th.Palette.Fg, 0.15) // readable as "inactive", not as "disabled"
 		}
 		if i == 1 {
 			return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, b.Layout)

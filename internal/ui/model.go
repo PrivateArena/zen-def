@@ -138,7 +138,11 @@ const (
 
 // Msg is one completed async load. It carries data only; Model.accept folds
 // it in, and accept runs on the event goroutine.
+// Msg is one completed async load. Gen is the catalog generation it was
+// started in: a delivery older than the current generation is dropped (review
+// LOW 6), because reloadCatalog already installed fresher data.
 type Msg struct {
+	Gen    int
 	Kind   MsgKind
 	Apps   []*desktop.App
 	Report desktop.Report
@@ -150,6 +154,12 @@ type Msg struct {
 
 // Model is all of the application's state, as plain data.
 type Model struct {
+	// gen counts catalog reloads: a write bumps it, so an in-flight load started
+	// before that write is recognised as stale when it lands (review LOW 6: the
+	// startup catalog could undo a write made in the first milliseconds).
+	gen       int
+	reloading bool // one retry per stale universe delivery, so Start cannot recurse
+
 	env    xdg.Env
 	db     *mime.DB
 	apps   []*desktop.App
@@ -256,7 +266,7 @@ func (m *Model) Start(notify func()) {
 	// Snapshot what the goroutine must not read later: the registry keys are
 	// model state, and model state belongs to the event goroutine.
 	keys := m.registryKeys()
-	go m.load(keys)
+	go m.load(keys, m.gen)
 }
 
 // Close stops the async goroutine. Safe to call twice.
@@ -270,21 +280,21 @@ func (m *Model) Close() {
 // produces Msg values. Order: icons (its own goroutine inside desktop), then
 // the catalog, then the universe re-seeded with the app types plus the
 // streamed descriptions.
-func (m *Model) load(regKeys []mime.Type) {
+func (m *Model) load(regKeys []mime.Type, gen int) {
 	go func() {
 		ix := desktop.NewIconIndex(m.env)
 		ix.Wait()
-		m.post(Msg{Kind: MsgIcons, Icons: ix})
+		m.post(Msg{Gen: gen, Kind: MsgIcons, Icons: ix})
 	}()
 
 	apps, arep := desktop.Catalog(m.env)
-	m.post(Msg{Kind: MsgApps, Apps: apps, Report: arep})
+	m.post(Msg{Gen: gen, Kind: MsgApps, Apps: apps, Report: arep})
 
 	db, mrep := mime.Load(m.env, extraFor(regKeys, appTypesOf(apps)))
 	if err := db.LoadDescriptions(); err != nil {
 		mrep.Notes = append(mrep.Notes, "descriptions incomplete: "+err.Error())
 	}
-	m.post(Msg{Kind: MsgDB, DB: db, MRep: mrep})
+	m.post(Msg{Gen: gen, Kind: MsgDB, DB: db, MRep: mrep})
 }
 
 // post hands one delivery over, or gives up if the window is gone. The
@@ -327,6 +337,26 @@ func (m *Model) accept(msg Msg) {
 		if m.detail != nil {
 			focus.Pick = m.pickedID()
 		}
+	}
+	// A delivery that started before our own write carries data older than what
+	// reloadCatalog already installed (review LOW 6). Icons do not depend on the
+	// catalog, so they survive; the catalog itself is dropped, and the universe
+	// triggers one fresh load so a type the write just introduced becomes
+	// listable instead of staying invisible (§5.2). The race is a few
+	// milliseconds wide at startup, which is why -race never saw it.
+	if msg.Gen != m.gen {
+		if msg.Kind == MsgIcons && msg.Icons != nil {
+			m.icons = msg.Icons
+		}
+		if m.pending > 0 {
+			m.pending--
+		}
+		m.busy = m.pending > 0
+		if msg.Kind == MsgDB && !m.reloading {
+			m.reloading = true
+			m.Start(m.notify) // re-seed with the post-write registry and catalog
+		}
+		return
 	}
 	switch msg.Kind {
 	case MsgIcons:
@@ -646,6 +676,9 @@ func (m *Model) restore(k keep) {
 // Select makes row i the selected type. Out-of-range is ignored, not fatal:
 // a list click and a query change can race within one frame.
 func (m *Model) Select(i int) {
+	if m.bodyBlocked() {
+		return
+	}
 	if i < 0 || i >= len(m.rows) {
 		return
 	}
@@ -855,6 +888,9 @@ func (m *Model) displayType(t mime.Type) mime.Type {
 // PickCandidate ticks candidate i. Out-of-range clears the tick, which is how
 // the user says "actually, no change".
 func (m *Model) PickCandidate(i int) {
+	if m.bodyBlocked() {
+		return
+	}
 	if m.detail == nil {
 		return
 	}
@@ -950,6 +986,14 @@ func (m *Model) BuildPlan() {
 	if m.roleActive() {
 		m.patchExecWarning(p, id)
 	}
+	// The checkbox in the preview (PatchOffered): append the corrected local
+	// copy to the same plan. Needed on the single-type path too, or the option
+	// the warning names would do nothing there (review MED 5).
+	if err := m.addPatchExec(p, id); err != nil {
+		m.planErr = err
+		m.plan = nil
+		return
+	}
 	m.plan, m.planSet, m.planKind = p, true, m.planKindForRole()
 	if p.IsNoop() {
 		// "Already correct" is not a change to confirm: no dialog, no write,
@@ -1002,14 +1046,8 @@ func (m *Model) UnsetPlan() {
 // editor and the removal own their dialogs and are closed by their own
 // Cancel button, so cancelling the plan leaves them open.
 func (m *Model) CancelPlan() {
-	m.plan, m.planSet, m.planErr = nil, false, nil
-	switch m.planKind {
-	case planWizard, planEdit, planRemove:
-		m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
-	default:
-		m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
-	}
-	m.planKind = planNone
+	m.plan, m.planSet, m.planKind, m.planErr = nil, false, planNone, nil
+	m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
 }
 
 // planKindForRole is the kind BuildPlan just planned as.
@@ -1040,6 +1078,14 @@ const (
 
 // DialogOpen reports which modal the frame should draw. The dialogs are
 // exclusive: the wizard owns its own preview step, so it wins over the plan.
+// bodyBlocked reports whether a dialog owns the window. A dimmed control behind
+// a card still has its hit area in Gio, so the guard lives in the model rather
+// than in the paint code: while a dialog is open, the controls underneath must
+// not change anything (review MED 6: clicking "Rebuild desktop database" or
+// "Edit entry…" behind the wizard used to silently replace the pending plan).
+func (m *Model) bodyBlocked() bool { return m.DialogOpen() != DialogNone }
+
+// DialogOpen is the open dialog, DialogNone when the body owns the window.
 func (m *Model) DialogOpen() Dialog {
 	switch {
 	case m.wizard != nil:
@@ -1339,7 +1385,12 @@ func (m *Model) Busy() bool { return m.busy }
 func (m *Model) Tab() Tab { return m.tab }
 
 // SetTab switches tabs. Phase 7 fills in TabApps' body; the switch is here.
-func (m *Model) SetTab(t Tab) { m.tab = t }
+func (m *Model) SetTab(t Tab) {
+	if m.bodyBlocked() {
+		return
+	}
+	m.tab = t
+}
 
 // WriteTarget is the file a plan would write, shown in the footer.
 func (m *Model) WriteTarget() string { return m.env.RegistryWriteTarget() }

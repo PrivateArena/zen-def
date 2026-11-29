@@ -351,6 +351,9 @@ func toStrings(ts []mime.Type) []string {
 // [Rebuild] action: it plans the regenerated cache and shows the preview.
 // Nothing is written until Confirm.
 func (m *Model) BeginRebuild() error {
+	if m.bodyBlocked() {
+		return fmt.Errorf("a dialog is already open")
+	}
 	w, err := m.cacheWrite(nil, nil)
 	if err != nil {
 		m.status = StatusLine{Kind: StatusError, Text: err.Error()}
@@ -391,9 +394,15 @@ func (m *Model) cacheLineCount(path string) int {
 }
 
 // cacheWrite renders the user cache with the pending change applied. add is
-// id → the types it will declare, drop the ids being removed. A cache that
-// already holds exactly these bytes produces no Write at all (§5.4: a no-op
-// touches nothing).
+// id → every type it will declare; drop lists ids being removed entirely.
+//
+// Every id named in `add` is dropped from the scanned cache before its new type
+// list is inserted. The directory scan reads the files as they are on disk right
+// now, so an entry that *loses* a type would otherwise keep advertising it
+// (review HIGH 1: "Open With" still offers the app for types it no longer
+// claims, and because CacheStale only looks for declared-but-not-cached, the
+// Rebuild button would never heal it either). A cache that already holds these
+// exact bytes produces no Write at all (§5.4: a no-op touches nothing).
 func (m *Model) cacheWrite(add map[string][]mime.Type, drop []string) (mimeapps.Write, error) {
 	dir := m.userAppsDir()
 	if dir == "" {
@@ -405,9 +414,8 @@ func (m *Model) cacheWrite(add map[string][]mime.Type, drop []string) (mimeapps.
 		priority = append(priority, id)
 	}
 	sort.Strings(priority)
-	// The new ids first, then every user entry: F19's implicit pick.
-	if cur, err := os.ReadFile(path); err == nil {
-		_ = cur // the current bytes are only a comparison, made again below
+	if len(priority) > 0 {
+		drop = append(append(make([]string, 0, len(drop)+len(priority)), drop...), priority...)
 	}
 	b, err := desktop.RenderMIMECacheChange(m.env, dir, priority, add, drop)
 	if err != nil {
@@ -635,10 +643,20 @@ func (m *Model) warnFieldCode(p *mimeapps.Plan, id string) {
 	if a.HandlesURLs() {
 		return
 	}
+	if m.patchAvailable(id) {
+		p.AddWarn(mimeapps.Warning{
+			Code: mimeapps.WarnNoFieldCode,
+			Msg: fmt.Sprintf("%s has no %%u in Exec (%s), so it cannot receive the URL: the link will not open. Tick \"%s\" below to fix it.",
+				id, a.Exec, m.patchLabel(id)),
+			Fixable: true,
+		})
+		return
+	}
 	p.AddWarn(mimeapps.Warning{
-		Code:    mimeapps.WarnNoFieldCode,
-		Msg:     fmt.Sprintf("%s has no %%u in Exec (%s), so it cannot receive the URL: the link will not open. The preview offers to add it to the local copy.", id, a.Exec),
-		Fixable: m.patchAvailable(id),
+		Code: mimeapps.WarnNoFieldCode,
+		Msg: fmt.Sprintf("%s has no %%u in Exec (%s), so it cannot receive the URL: the link will not open; edit its Exec to add %s.",
+			id, a.Exec, m.FieldCode()),
+		Fixable: false,
 	})
 }
 
@@ -654,8 +672,7 @@ func (m *Model) patchAvailable(id string) bool {
 	return err == nil
 }
 
-// patchExecOn / SetPatchExec are the D9 checkbox's state.
-func (m *Model) patchExecOn() bool { return m.patchExec }
+// SetPatchExec is the D9 checkbox's state.
 func (m *Model) SetPatchExec(on bool) {
 	m.patchExec = on
 	m.Replan()
@@ -669,11 +686,26 @@ func (m *Model) patchExecWarning(p *mimeapps.Plan, id string) {
 	if m.patchAvailable(id) {
 		p.AddWarn(mimeapps.Warning{
 			Code:    mimeapps.WarnNoFieldCode,
-			Msg:     "tick \"" + m.patchLabel(id) + "\" in the options below to fix this",
+			Msg:     "tick \"" + m.patchLabel(id) + "\" below to fix this",
 			Fixable: true,
 		})
 	}
 }
+
+// PatchOffered is the label of the D9 checkbox for the plan on screen, "" when
+// the option does not apply. The warning text promises a checkbox; this is the
+// function that makes the promise true, so the preview must draw exactly what
+// it returns (review MED 5: the option used to exist only in the sentence).
+func (m *Model) PatchOffered() string {
+	id := m.pickedID()
+	if id == "" || !m.WantsURLs() || !m.patchAvailable(id) {
+		return ""
+	}
+	return m.patchLabel(id)
+}
+
+// PatchExecOn exposes the checkbox state to the widgets.
+func (m *Model) PatchExecOn() bool { return m.patchExec }
 
 // patchLabel is the checkbox's text.
 func (m *Model) patchLabel(id string) string {

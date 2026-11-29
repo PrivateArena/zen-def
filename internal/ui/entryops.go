@@ -31,10 +31,8 @@ type Wizard struct {
 	Binary        string
 	BinaryProblem string // why the binary is not usable, "" when it is
 	BinaryOK      bool
-	ID            string   // the id we will write
-	IDs           []string // the id and the collision fallbacks we tried
-	IDSuggested   string   // what we suggested before the user typed
-	IDEdited      bool     // the user typed one: stop re-suggesting
+	ID            string // the id we will write
+	IDEdited      bool   // the user typed one: stop re-suggesting
 	IDProblem     string
 	Collision     string // the warning about an existing entry with this id
 	ExistingUser  string // the USER entry we would edit in place (path), "" none
@@ -48,9 +46,8 @@ type Wizard struct {
 	IconNote    string
 
 	// Step 3: types.
-	Roles       map[mime.Role]bool
-	OtherTypes  string
-	TypeProblem string
+	Roles      map[mime.Role]bool
+	OtherTypes string
 
 	// Step 4: the checkboxes and the plan.
 	AddAssoc   bool
@@ -79,6 +76,9 @@ func (w *Wizard) planWarnings() []mimeapps.Warning {
 
 // BeginWizard opens the register dialog on step 1 with an empty form.
 func (m *Model) BeginWizard() {
+	if m.bodyBlocked() {
+		return // one dialog at a time; a dimmed control still has a hit area (MED 6)
+	}
 	m.wizard = &Wizard{
 		Step:       1,
 		IconMode:   "guess",
@@ -178,8 +178,7 @@ func (m *Model) WizardSetBinary(p string) {
 		return
 	}
 	if !w.IDEdited {
-		w.ID, w.IDs = m.suggestID(w.Binary)
-		w.IDSuggested = w.ID
+		w.ID, _ = m.suggestID(w.Binary)
 	}
 	w.Collision = m.idCollisionNote(w.ID)
 	// The plain suggestion being taken is worth a sentence of its own: the
@@ -192,22 +191,10 @@ func (m *Model) WizardSetBinary(p string) {
 		}
 		w.Collision = fmt.Sprintf("%s is already taken (%s), so zen-def suggested %s. Type the id yourself if you meant to shadow it.", plain, where, w.ID)
 	}
-	if user := m.binaryOwner(w.Binary); user != "" {
-		// Q2: the entry that already runs this binary IS the thing to edit, so
-		// its id is adopted unless the user typed another one. Writing the
-		// merged result under a NEW id would leave the hand-made file behind
-		// with a copy of itself.
-		if !w.IDEdited {
-			w.ID = user
-			w.IDSuggested = user
-		}
-		w.ExistingUser = m.userEntryPath(user)
-		if w.ExistingUser == "" {
-			w.ExistingUser = filepath.Join(m.userAppsDir(), user)
-		}
-		w.EditExisting = true
+	m.resolveEditTarget(w)
+	if w.EditExisting {
 		if w.Collision == "" {
-			w.Collision = "A user entry already points at this binary: " + user + " — editing it in place keeps everything zen-def did not write (Q2)."
+			w.Collision = "A user entry already points at this binary: " + w.ID + " — editing it in place keeps everything zen-def did not write (Q2)."
 		}
 		// Step 2 starts from what the hand-made file SAYS, not from a prettier
 		// guess at the binary's name: editing in place means the entry keeps
@@ -217,9 +204,8 @@ func (m *Model) WizardSetBinary(p string) {
 				w.Name = en.Name
 			}
 		}
-	} else if m.userEntryPath(w.ID) != "" {
-		w.ExistingUser = m.userEntryPath(w.ID)
-		w.EditExisting = true
+	} else if w.Collision == "" {
+		w.Collision = m.idCollisionNote(w.ID)
 	}
 	if w.Name == "" {
 		w.Name = prettyName(w.Binary)
@@ -239,6 +225,12 @@ func (w *Wizard) guessCategories() string { return categoriesFor(w.Roles) }
 
 // checkBinary answers "is this a file we can register?" — existence plus the
 // executable bit (plan §5.5 step 1). It never runs the binary.
+//
+// Under ZENDEF_ROOT the rooted path is tried first and the logical one second:
+// a fixture demo must still be able to register a real program on the host (the
+// §1 user story's portable browser lives outside any scratch root), which is
+// also what makes F32's "fixture view" honest — the entry we write names the
+// path the *session* will execute, not the fixture's copy.
 func (m *Model) checkBinary(p string) (bool, string) {
 	if p == "" {
 		return false, "Type or browse to the program's path."
@@ -323,19 +315,54 @@ func (m *Model) idCollisionNote(id string) string {
 	return fmt.Sprintf("%s already exists as %s (%s). Writing this id creates a user entry that SHADOWS it — the system file is never touched.", id, kind, a.SourcePath)
 }
 
+// resolveEditTarget answers Q2's question for the current step-1 state: which
+// existing user entry, if any, is this wizard editing in place? Every step-1
+// setter calls it, so the id, the "edit in place" checkbox and the path about
+// to be written cannot disagree (review HIGH 2: setting the binary and then
+// typing an id used to leave EditExisting pointing at the previous file, which
+// wrote the merged hand-made entry out under a NEW name and left the original
+// behind — and the other order overwrote the hand-made file with a canonical
+// rendering, losing keys zen-def never wrote).
+func (m *Model) resolveEditTarget(w *Wizard) {
+	w.ExistingUser, w.EditExisting = "", false
+	if w.ID == "" {
+		return
+	}
+	if p := m.userEntryPath(w.ID); p != "" {
+		w.ExistingUser, w.EditExisting = p, true
+		return
+	}
+	owner := m.binaryOwner(w.Binary)
+	if owner == "" || owner == w.ID {
+		return
+	}
+	if !w.IDEdited {
+		// The entry that already runs this binary IS the thing to edit, so its
+		// id is adopted: writing the merged result under a new id would leave
+		// the hand-made file behind with a copy of itself.
+		w.ID = owner
+		w.ExistingUser, w.EditExisting = m.userEntryPath(owner), true
+		return
+	}
+	// The user chose another id on purpose. The existing entry is then NOT
+	// touched, which has to be said out loud rather than implied.
+	w.Collision = w.ID + " is a new entry; " + owner + " already runs this binary and stays where it is until you remove it."
+}
+
 // binaryOwner is the id of an existing entry whose Argv0 is exactly this
 // binary: the "this app is already registered under another name" case.
 func (m *Model) binaryOwner(binary string) string {
 	want := filepath.Clean(binary)
 	for _, a := range m.apps {
-		if a.Origin != xdg.LayerUserApps {
+		if a.Origin != xdg.LayerUserApps || a.Argv0 == "" {
 			continue
 		}
-		if a.Argv0 == "" {
-			continue
-		}
-		if filepath.Clean(a.Argv0) == want {
-			return a.ID
+		// Under ZENDEF_ROOT the caller holds a rooted path while the entry
+		// spells the logical one, so compare both forms (production: identical).
+		for _, cand := range []string{a.Argv0, m.env.ResolvePath(a.Argv0)} {
+			if filepath.Clean(cand) == want {
+				return a.ID
+			}
 		}
 	}
 	return ""
@@ -362,13 +389,25 @@ func (m *Model) WizardSetID(id string) {
 		return
 	}
 	w.ID, w.IDEdited = strings.TrimSpace(id), true
-	w.Collision = m.idCollisionNote(w.ID)
 	if err := m.validateID(w.ID); err != nil {
 		w.IDProblem, w.Err = err.Error(), err.Error()
 		return
 	}
-	w.IDProblem = ""
-	w.Err = ""
+	w.IDProblem, w.Err = "", ""
+	// The order of the step-1 setters must not matter: resolve the edit target
+	// from scratch, then explain the result (HIGH 2).
+	m.resolveEditTarget(w)
+	switch {
+	case w.EditExisting && filepath.Base(w.ExistingUser) == w.ID:
+		w.Collision = "Editing " + w.ID + " in place: keys zen-def did not write survive (Q2)."
+	case w.Collision == "":
+		w.Collision = m.idCollisionNote(w.ID)
+	}
+	if w.EditExisting && (w.Name == "" || w.Name == prettyName(w.Binary)) {
+		if en, err := desktop.ReadEntryIn(m.env, w.ExistingUser); err == nil && en.Name != "" {
+			w.Name = en.Name
+		}
+	}
 }
 
 // WizardSetName is the name field.
@@ -409,14 +448,12 @@ func (m *Model) WizardToggleRole(r mime.Role, on bool) {
 		w.Roles = map[mime.Role]bool{}
 	}
 	w.Roles[r] = on
-	w.TypeProblem = ""
 }
 
 // WizardSetOtherTypes is step 3's free-text field.
 func (m *Model) WizardSetOtherTypes(s string) {
 	if m.wizard != nil {
 		m.wizard.OtherTypes = s
-		m.wizard.TypeProblem = ""
 	}
 }
 
@@ -684,8 +721,17 @@ func (m *Model) BuildWizardPlan() {
 	var ops []mimeapps.Op
 	var text strings.Builder
 
-	// 1. the .desktop entry.
+	// 1. the .desktop entry. Editing in place means the file that is already
+	// there, never a second name for one binary (HIGH 2's guard: resolveEditTarget
+	// keeps ID and ExistingUser in step, and this refuses if they ever part).
+	if w.EditExisting && filepath.Base(w.ExistingUser) != w.ID {
+		w.Err = "the id (" + w.ID + ") and the entry selected for editing (" + filepath.Base(w.ExistingUser) + ") disagree; set them to the same value"
+		return
+	}
 	path := filepath.Join(m.userAppsDir(), w.ID)
+	if w.EditExisting && w.ExistingUser != "" {
+		path = w.ExistingUser
+	}
 	d, err := mimeapps.Missing(path, 0)
 	if err != nil {
 		w.Err = fmt.Sprintf("%s: %v", path, err)
@@ -798,7 +844,10 @@ func (m *Model) helperWrites(w *Wizard, en desktop.Entry) ([]mimeapps.Write, str
 	helperID := name + ".desktop"
 	dir := m.env.ResolvePath(filepath.Join(m.env.DataHome, "xfce4", "helpers"))
 	hpath := filepath.Join(dir, helperID)
-	execPlain := m.env.ResolvePath(w.Binary)
+	// Both X-XFCE keys name the SAME command, which is the path the entry's Exec
+	// runs: resolving one and not the other made the two keys disagree under
+	// ZENDEF_ROOT (review LOW 3). In production the values are identical anyway.
+	execPlain := w.Binary
 	b, err := desktop.RenderXfceHelper(m.env, cat, helperID, en.Exec, execPlain, en.Icon, en.Name)
 	if err != nil {
 		return nil, "", "", err
@@ -978,6 +1027,9 @@ type Editor struct {
 
 // BeginEdit opens the editor on one installed id.
 func (m *Model) BeginEdit(id string) error {
+	if m.bodyBlocked() {
+		return fmt.Errorf("a dialog is already open")
+	}
 	a := m.byID[id]
 	if a == nil {
 		return fmt.Errorf("%s is not in the catalog", id)
@@ -1093,6 +1145,11 @@ func (m *Model) BuildEditPlan() {
 		return
 	}
 	en := e.base
+	// The parse is the user's file; the form writes into a COPY of its keys, so
+	// a cancelled or re-opened editor still sees the pristine values (review: a
+	// field added later that has no form would otherwise read back a previous
+	// attempt's edit).
+	en.Keys = cloneKeys(e.base.Keys)
 	en.ID = e.ID
 	en.Name = strings.TrimSpace(e.Name)
 	en.Icon = strings.TrimSpace(e.Icon)
@@ -1104,16 +1161,21 @@ func (m *Model) BuildEditPlan() {
 		en.Keys = map[string]string{}
 	}
 	en.Keys["Name"] = en.Name
-	en.Keys["Icon"] = en.Icon
 	en.Keys["Exec"] = en.Exec
-	en.Keys["MimeType"] = strings.Join(toStrings(en.Mimes), ";")
+	// An empty field deletes the key instead of writing `Icon=` / `MimeType=`:
+	// a renderer that invents empty keys changes what a consumer sees (review
+	// LOW 1 — "zero keys added or lost" (F34) applies to the merge too).
+	setOrDelete(en.Keys, "Icon", strings.TrimSpace(e.Icon))
+	mt := strings.Join(toStrings(en.Mimes), ";")
 	if len(en.Mimes) > 0 {
-		en.Keys["MimeType"] += ";"
+		mt += ";"
 	}
-	en.Keys["Categories"] = strings.Join(en.Categories, ";")
+	setOrDelete(en.Keys, "MimeType", mt)
+	ct := strings.Join(en.Categories, ";")
 	if len(en.Categories) > 0 {
-		en.Keys["Categories"] += ";"
+		ct += ";"
 	}
+	setOrDelete(en.Keys, "Categories", ct)
 	if en.Type == "" {
 		en.Type = "Application"
 	}
@@ -1177,7 +1239,12 @@ type Removal struct {
 	Name   string
 	// Dangling lists the types whose [Default Applications] names this id:
 	// F20 means removing the entry silently changes what those types open with.
-	Dangling      []mime.Type
+	Dangling []mime.Type
+	// NotUnset lists the dangling types this plan *cannot* clear, because the
+	// line that names this entry lives in a file we do not write here (a shadow
+	// registry, F22, or a system layer). The dialog shows them so the checkbox
+	// never promises more than the plan does (review HIGH 3).
+	NotUnset      []mime.Type
 	UnsetDangling bool
 	Types         []mime.Type // what the entry declared (the cache lines it is in)
 	Plan          *mimeapps.Plan
@@ -1188,6 +1255,9 @@ type Removal struct {
 // BeginRemove opens the removal dialog for one id. Only a user entry can be
 // removed; a system entry is not ours to delete.
 func (m *Model) BeginRemove(id string) error {
+	if m.bodyBlocked() {
+		return fmt.Errorf("a dialog is already open")
+	}
 	p := m.userEntryPath(id)
 	if p == "" {
 		return fmt.Errorf("%s is not in %s, so zen-def will not delete it", id, m.userAppsDir())
@@ -1256,9 +1326,14 @@ func (m *Model) BuildRemovePlan() {
 			r.Err = err.Error()
 			return
 		}
+		ours, err := m.deletableTargets(d.Path, r.Dangling)
+		if err != nil {
+			r.Err = err.Error()
+			return
+		}
 		before := string(d.Encode())
 		var lines []string
-		for _, t := range r.Dangling {
+		for _, t := range ours {
 			old, _ := d.Get(mimeapps.SectionDefaults, string(t))
 			if !d.Delete(mimeapps.SectionDefaults, string(t)) {
 				continue
@@ -1266,6 +1341,17 @@ func (m *Model) BuildRemovePlan() {
 			ops = append(ops, mimeapps.Op{Path: d.Path, Group: mimeapps.SectionDefaults, Key: string(t),
 				Old: old, New: "", Kind: mimeapps.OpDelete})
 			lines = append(lines, fmt.Sprintf("   [%s] %s: %s → (unset)", mimeapps.SectionDefaults, t, old))
+		}
+		if len(r.NotUnset) > 0 {
+			fmt.Fprintf(&text, "\n   NOT UNSET (the line lives in another file, so deleting ours does not clear them):\n")
+			for _, t := range r.NotUnset {
+				owner := ""
+				if o, ok := m.view.Sources[t]; ok {
+					owner = o.Path
+				}
+				fmt.Fprintf(&text, "     %s — owned by %s\n", t, owner)
+			}
+			fmt.Fprintf(&text, "   GLib keeps resolving those to %s until they are edited there (F20, F22).\n", r.ID)
 		}
 		if string(d.Encode()) != before {
 			ws = append(ws, mimeapps.Write{Path: d.Path, Bytes: d.Encode(), Mode: d.Mode, BaseHash: d.Hash()})
@@ -1310,12 +1396,48 @@ func (m *Model) BuildRemovePlan() {
 		fmt.Fprintf(&text, "   GLib will silently open something else for them (F20).\n")
 	}
 
-	p := mimeapps.NewPlan(m.env, m.hints(), "", ws, ops...)
+	p := mimeapps.NewPlan(m.env, m.hints(), headlineType(r.Dangling), ws, ops...)
+	if len(r.NotUnset) > 0 {
+		p.AddWarn(mimeapps.Warning{
+			Code: mimeapps.WarnShadowed,
+			Msg: fmt.Sprintf("%s still name %s in a file this plan does not edit, so they keep pointing at it after the delete",
+				strings.Join(toStrings(r.NotUnset), ", "), r.ID),
+			Fixable: false,
+		})
+	}
 	if len(ws) == 0 {
 		p.AddWarn(mimeapps.Warning{Msg: "nothing to write"})
 	}
 	r.Plan, r.PlanText = p, text.String()
 	m.plan, m.planSet, m.planKind = p, true, planRemove
+}
+
+// deletableTargets splits the dangling types into the ones whose [Default
+// Applications] line really lives in `path` (the file this plan writes) and the
+// ones owned by another layer. Without it, "unset those defaults" silently
+// skipped the shadow-owned ones and the dialog claimed a cleanup it had not
+// done (review HIGH 3, F22).
+func (m *Model) deletableTargets(path string, ts []mime.Type) ([]mime.Type, error) {
+	r := m.remove
+	rust := make([]mime.Type, 0, len(ts))
+	ours := make([]mime.Type, 0, len(ts))
+	for _, t := range ts {
+		owner := ""
+		if m.view != nil {
+			if o, ok := m.view.Sources[t]; ok {
+				owner = o.Path
+			}
+		}
+		if owner == "" || filepath.Clean(owner) == filepath.Clean(path) {
+			ours = append(ours, t)
+			continue
+		}
+		rust = append(rust, t)
+	}
+	if r != nil {
+		r.NotUnset = rust
+	}
+	return ours, nil
 }
 
 // RemovalApply deletes the entry.
@@ -1359,6 +1481,8 @@ func (m *Model) applyPlan(p *mimeapps.Plan) error {
 
 // reloadCatalog re-reads the .desktop tree synchronously after a write.
 func (m *Model) reloadCatalog() {
+	m.gen++ // anything the startup load posts after this point is stale (LOW 6)
+	m.reloading = false
 	apps, rep := desktop.Catalog(m.env)
 	m.apps, m.appRep = apps, rep
 	m.buildIndexes()
@@ -1370,4 +1494,23 @@ func orEmpty(s, def string) string {
 		return def
 	}
 	return s
+}
+
+// cloneKeys copies a key map so a render never mutates the parsed original.
+func cloneKeys(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// setOrDelete writes a key, or removes it when the value is empty (the editor
+// must not invent empty keys, LOW 1).
+func setOrDelete(keys map[string]string, key, value string) {
+	if value == "" {
+		delete(keys, key)
+		return
+	}
+	keys[key] = value
 }

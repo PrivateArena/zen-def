@@ -180,6 +180,11 @@ packaging/          zen-def.desktop (passes desktop-file-validate) + zen-def.svg
 
 Writes are ordered by increasing commitment — `.desktop` → `mimeinfo.cache` →
 `mimeapps.list` → `helpers.rc` — so a failure part-way through leaves a state
-you can finish from, and the receipt says which file stopped it. After any
-write the status line quotes what the registry answers *now* and which file
-owns that answer, never what the button intended.
+you can finish from, and the receipt says which file stopped it. Removing an
+entry reverses the first and last of those: the registry is cleaned first and
+the file is deleted last, because the delete is the only step you cannot undo.
+
+After a write that touches the registry, the status line quotes what the
+registry answers *now* and which file owns that answer, never what the button
+intended. A plan that only rewrote the cache or a helper file has no registry
+answer to quote, so it reports the files instead.

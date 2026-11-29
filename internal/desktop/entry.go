@@ -47,12 +47,17 @@ func (s ExecState) String() string {
 	return "unknown"
 }
 
-// KV is one key/value pair of an ExtraGroup, kept exactly as the file spelled
-// it: Key is the trimmed key token, Value the raw bytes after the first '='
-// (NOT unescaped, NOT re-trimmed) so re-emission is byte-faithful. Raw, when
-// non-empty, is the whole line as the file wrote it — used for the lines the
-// key grammar rejects (no '=', a malformed key), which are kept verbatim
-// rather than dropped (F35: never lose a byte the user wrote).
+// KV is one key/value pair of an ExtraGroup, kept as the file spelled it: Key is
+// the trimmed key token, Value the raw bytes after the first '=' (NOT unescaped,
+// NOT re-trimmed), so re-emission of the *line* is byte-faithful. Raw, when
+// non-empty, is the whole line as the file wrote it — used for the lines the key
+// grammar rejects (no '='), which are kept rather than dropped (F35: never lose
+// what the user wrote).
+//
+// Scope of "faithful": key/value lines only. Comments and blank lines inside a
+// group are not carried (they are dropped, as in [Desktop Entry]); on this box
+// exactly one of the 208 real entries has a comment inside an action group
+// (systemsettings.desktop), and F34 promises semantic, not byte, preservation.
 type KV struct {
 	Key   string
 	Value string
@@ -68,7 +73,7 @@ func (kv KV) line() string {
 }
 
 // ExtraGroup is one group of a .desktop file that is not [Desktop Entry],
-// kept verbatim so RenderEntry can write it back (F35: a re-rendered entry
+// kept so RenderEntry can write it back (F35: a re-rendered entry
 // must not drop the [Desktop Action …] groups its Actions= key names).
 // Name is the header text between the brackets exactly as written
 // ("Desktop Action New"); an empty Name means "keys appeared before any group

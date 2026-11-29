@@ -93,6 +93,7 @@ type wizardDialog struct {
 	xfce       widget.Bool
 	shadow     widget.Bool
 	editExists widget.Bool
+	noIcon     widget.Bool // one persistent widget: a per-frame Bool drops the release (MED 7)
 	roles      map[mime.Role]*widget.Bool
 
 	scroll  widget.List
@@ -343,8 +344,9 @@ func (w *wizardDialog) step2(gtx layout.Context, th *material.Theme, m *Model, i
 	})
 	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			b := widget.Bool{}
-			return syncCheck(gtx, th, &b, "no icon (a letter badge is drawn instead)", dz.IconMode == "none",
+			// One persistent widget: a fresh widget.Bool per frame loses the
+			// press, so the release never arrives (MED 7).
+			return syncCheck(gtx, th, &w.noIcon, "no icon (a letter badge is drawn instead)", dz.IconMode == "none",
 				func(on bool) {
 					if on {
 						m.WizardPickIcon("none", "")
@@ -734,9 +736,24 @@ func (r *removeDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 						}),
 						layout.Flexed(1, layout.Spacer{}.Layout),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							b := material.Button(th, &r.yes, "Remove — write "+itoa(len(rm.Plan.Writes))+" file(s)")
+							// A failed plan is nil, not empty (BuildRemovePlan returns early
+							// when the registry cannot be read); dereferencing it here panicked
+							// the frame instead of showing the error (review MED 4).
+							n := 0
+							if rm.Plan != nil {
+								n = len(rm.Plan.Writes)
+							}
+							label := "Remove"
+							if rm.Plan != nil {
+								label = "Remove — write " + itoa(n) + " file(s)"
+							}
+							b := material.Button(th, &r.yes, label)
 							b.TextSize = unit.Sp(12)
 							b.Inset = layout.UniformInset(unit.Dp(10))
+							if rm.Err != "" || rm.Plan == nil {
+								b.Background = mix(th.Palette.Bg, th.Palette.Fg, 0.12)
+								b.Color = mix(th.Palette.Fg, th.Palette.Bg, 0.5)
+							}
 							return b.Layout(gtx)
 						}),
 					)
@@ -788,20 +805,9 @@ func noteW(th *material.Theme, c color.NRGBA, s string) layout.Widget {
 	}
 }
 
-func typeNames(ts []mime.Type) []string {
-	out := make([]string, 0, len(ts))
-	for _, t := range ts {
-		out = append(out, string(t))
-	}
-	return out
-}
+func typeNames(ts []mime.Type) []string { return toStrings(ts) }
 
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
+func minInt(a, b int) int { return min(a, b) }
 
 // iconPlaceholder is the square drawn when a candidate has no readable raster.
 func iconPlaceholder(gtx layout.Context, px int) layout.Dimensions {

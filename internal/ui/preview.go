@@ -25,12 +25,13 @@ import (
 // composes itself is the heading; the diff lines are Plan.Preview() byte for
 // byte, so what the user confirms is what the writer checks.
 type preview struct {
-	confirm  widget.Clickable
-	cancel   widget.Clickable
-	addAssoc widget.Bool
-	shadow   widget.Bool
-	scroll   widget.List
-	seen     bool
+	confirm   widget.Clickable
+	cancel    widget.Clickable
+	addAssoc  widget.Bool
+	shadow    widget.Bool
+	patchExec widget.Bool // D9: add the URL field code to the local entry
+	scroll    widget.List
+	seen      bool
 }
 
 // Layout draws the scrim and the card. Called only while the model reports
@@ -49,6 +50,7 @@ func (p *preview) Layout(gtx layout.Context, th *material.Theme, m *Model) layou
 	// Keep the checkbox widgets in step with the model, which owns the choice.
 	p.addAssoc.Value = m.AddAssocOn()
 	p.shadow.Value = m.AlsoShadowOn()
+	p.patchExec.Value = m.PatchExecOn()
 
 	if p.confirm.Clicked(gtx) {
 		// Inline, on purpose: one small file rewrite, and the window is meant
@@ -117,6 +119,20 @@ func (p *preview) content(gtx layout.Context, th *material.Theme, m *Model) layo
 			dims := c.Layout(gtx)
 			if p.shadow.Value != m.AlsoShadowOn() {
 				m.SetAlsoShadow(p.shadow.Value)
+			}
+			return dims
+		})
+	}
+	if lbl := m.PatchOffered(); lbl != "" {
+		// D9's fix, drawn where the warning promised it (review MED 5: the
+		// sentence named a checkbox that was never rendered, so the whole
+		// "patch the local copy" write was unreachable).
+		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
+			c := material.CheckBox(th, &p.patchExec, lbl)
+			c.TextSize = unit.Sp(11)
+			dims := c.Layout(gtx)
+			if p.patchExec.Value != m.PatchExecOn() {
+				m.SetPatchExec(p.patchExec.Value)
 			}
 			return dims
 		})
