@@ -1,0 +1,20 @@
+[Added Associations]
+text/plain=org.kde.kwrite.desktop;org.kde.kate.desktop;
+text/x-shellscript=org.kde.kwrite.desktop;org.kde.kate.desktop;
+application/pkix-cert=org.kde.kate.desktop;
+inode/directory=xfce4-file-manager.desktop;
+x-scheme-handler/trash=xfce4-file-manager.desktop;
+image/png=org.kde.gwenview.desktop;
+x-scheme-handler/mailto=xfce4-mail-reader.desktop;
+x-scheme-handler/https=firefox.desktop;
+x-scheme-handler/http=firefox.desktop;
+
+[Default Applications]
+text/x-shellscript=org.kde.kate.desktop
+text/plain=org.kde.kate.desktop
+application/pkix-cert=org.kde.kate.desktop
+inode/directory=xfce4-file-manager.desktop
+x-scheme-handler/trash=xfce4-file-manager.desktop
+x-scheme-handler/mailto=xfce4-mail-reader.desktop
+x-scheme-handler/https=firefox.desktop
+x-scheme-handler/http=firefox.desktop
