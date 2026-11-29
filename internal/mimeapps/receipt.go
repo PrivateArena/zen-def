@@ -71,7 +71,7 @@ func (r *Receipt) verify(p *Plan) {
 		r.Notes = append(r.Notes, fmt.Sprintf("could not re-read the registry: %v", verr))
 	}
 
-	want, isSet := p.planTarget()
+	want, intent := p.planTarget()
 	if val, ok := v.ExplicitDefault(r.Type); ok {
 		r.Explicit = val.Raw
 		r.ExplicitOwner = val.Owner.Path
@@ -80,37 +80,61 @@ func (r *Receipt) verify(p *Plan) {
 		r.Implicit = id
 	}
 
-	switch {
-	case isSet && r.Explicit == want:
-		// Exactly what we wrote, from the file we write. Nothing to say.
-	case isSet && r.Explicit != "":
-		r.Notes = append(r.Notes, fmt.Sprintf(
-			"%s still resolves to %q from %s, not to what was just written",
-			r.Type, r.Explicit, ownerText(r.ExplicitOwner)))
-	case isSet:
-		r.Notes = append(r.Notes, fmt.Sprintf("%s has no explicit default after the write", r.Type))
-	case !isSet && r.Explicit != "":
-		r.Notes = append(r.Notes, fmt.Sprintf(
-			"unset: %s now inherits %q from %s", r.Type, r.Explicit, ownerText(r.ExplicitOwner)))
-	default:
-		r.Notes = append(r.Notes, fmt.Sprintf("unset: %s has no explicit default anywhere", r.Type))
+	switch intent {
+	case intentUntouched:
+		// This plan never named a [Default Applications] line: an
+		// [Added Associations] edit, or a cache/helper rewrite. The value and
+		// its owner above are still what the registry really says, and the
+		// status line quotes them — but there is no verdict to give about a
+		// default this change did not touch, and calling it "unset" would be a
+		// lie.
+	case intentSet:
+		switch {
+		case r.Explicit == want:
+			// Exactly what we wrote, from the file we write. Nothing to say.
+		case r.Explicit != "":
+			r.Notes = append(r.Notes, fmt.Sprintf(
+				"%s still resolves to %q from %s, not to what was just written",
+				r.Type, r.Explicit, ownerText(r.ExplicitOwner)))
+		default:
+			r.Notes = append(r.Notes, fmt.Sprintf("%s has no explicit default after the write", r.Type))
+		}
+	case intentUnset:
+		if r.Explicit != "" {
+			r.Notes = append(r.Notes, fmt.Sprintf(
+				"unset: %s now inherits %q from %s", r.Type, r.Explicit, ownerText(r.ExplicitOwner)))
+		} else {
+			r.Notes = append(r.Notes, fmt.Sprintf("unset: %s has no explicit default anywhere", r.Type))
+		}
 	}
 	// A shadow layer that beats our file is reported by the note above, which
 	// names the file the value really came from.
 }
 
+// planIntent is what a plan meant for the [Default Applications] line of its
+// type. "The plan did not touch it" is a third case, not a synonym for
+// "removed it": an [Added Associations]-only change must not be reported as
+// an unset.
+type planIntent uint8
+
+const (
+	intentUntouched planIntent = iota
+	intentSet
+	intentUnset
+)
+
 // planTarget is the value the plan intended to leave in [Default Applications]:
-// the id it set, or "" plus false when the plan removed the key.
-func (p *Plan) planTarget() (string, bool) {
+// the id it set, or "" with intentUnset when the plan removed the key.
+func (p *Plan) planTarget() (string, planIntent) {
 	for _, o := range p.Ops {
 		if o.Group == SectionDefaults {
 			if o.Kind == OpDelete {
-				return "", false
+				return "", intentUnset
 			}
-			return o.New, true
+			return o.New, intentSet
 		}
 	}
-	return "", false
+	return "", intentUntouched
 }
 
 // ownerText keeps a note readable when there is no owner at all.

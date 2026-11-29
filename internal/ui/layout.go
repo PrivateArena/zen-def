@@ -1,0 +1,293 @@
+package ui
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+
+	"gioui.org/app"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
+	"gioui.org/unit"
+	"gioui.org/widget"
+	"gioui.org/widget/material"
+)
+
+// UI is the frame: the tab bar, the banner area, the tab body, the status
+// line and the dialog overlay. It owns the Gio widgets; Model owns the
+// meaning. Everything this file decides is pixels.
+type UI struct {
+	win   *app.Window
+	th    *material.Theme
+	m     *Model
+	ops   op.Ops
+	icons *iconCache
+
+	tabs  [2]widget.Clickable
+	types typesTab
+	prev  preview
+}
+
+// New builds the frame around a model. The theme is created by main so the
+// window, the DPI and the shaper are configured in exactly one place.
+func New(win *app.Window, th *material.Theme, m *Model) *UI {
+	u := &UI{win: win, th: th, m: m, icons: newIconCache()}
+	u.types.search.SingleLine = true
+	return u
+}
+
+// Loop runs the window. The event shape is the v0.10 one (F33): there is no
+// InitEvent and no event-range; a Window is created lazily by its first
+// Event call and the loop ends at DestroyEvent.
+func (u *UI) Loop() error {
+	for {
+		switch e := u.win.Event().(type) {
+		case app.ViewEvent:
+			// The GPU view exists; nothing to build because Gio renders the
+			// ops we hand to e.Frame. One repaint gets the first frame out.
+			u.win.Invalidate()
+		case app.FrameEvent:
+			// Drain first: an async load that landed while the window was
+			// idle must be in THIS frame, not the next one.
+			u.m.Drain()
+			gtx := app.NewContext(&u.ops, e)
+			u.Layout(gtx)
+			e.Frame(gtx.Ops)
+		case app.DestroyEvent:
+			u.m.Close()
+			return e.Err
+		}
+	}
+}
+
+// Layout draws one frame.
+func (u *UI) Layout(gtx layout.Context) layout.Dimensions {
+	macro := op.Record(gtx.Ops)
+	paint.ColorOp{Color: u.th.Palette.Bg}.Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+	bg := macro.Stop()
+
+	return layout.Stack{}.Layout(gtx,
+		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			// The fill goes in BEFORE the body: ops paint in the order they are
+			// added, so the previous `defer bg.Add(gtx.Ops)` emitted the page
+			// background on top of the whole window and the UI was invisible.
+			bg.Add(gtx.Ops)
+			return u.body(gtx)
+		}),
+		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			if u.m.DialogOpen() != DialogPreview {
+				return layout.Dimensions{}
+			}
+			return u.prev.Layout(gtx, u.th, u.m)
+		}),
+	)
+}
+
+// body is the non-overlaid window: header, banners, tab, status.
+func (u *UI) body(gtx layout.Context) layout.Dimensions {
+	for i, t := range []Tab{TabTypes, TabApps} {
+		if u.tabs[i].Clicked(gtx) {
+			u.m.SetTab(t)
+		}
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(u.header),
+		layout.Rigid(u.banners),
+		layout.Flexed(1, u.tabBody),
+		layout.Rigid(u.statusBar),
+	)
+}
+
+// header is the title and the two tab buttons. The Applications tab is a
+// live button that shows a placeholder body: phase 7 replaces the body, not
+// the plumbing (Model.Tab/SetTab and this loop already know about it).
+func (u *UI) header(gtx layout.Context) layout.Dimensions {
+	return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(material.H6(u.th, "Default Applications").Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Left: unit.Dp(24)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
+						layout.Rigid(u.tabButton(TabTypes, 0)),
+						layout.Rigid(u.tabButton(TabApps, 1)),
+					)
+				})
+			}),
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				return layout.E.Layout(gtx, u.writeTargetLabel)
+			}),
+		)
+	})
+}
+
+func (u *UI) tabButton(t Tab, i int) layout.Widget {
+	return func(gtx layout.Context) layout.Dimensions {
+		b := material.Button(u.th, &u.tabs[i], t.String())
+		b.TextSize = unit.Sp(12)
+		b.Inset = layout.UniformInset(unit.Dp(8))
+		b.CornerRadius = unit.Dp(4)
+		if u.m.Tab() != t {
+			b.Background = mix(u.th.Palette.Bg, u.th.Palette.Fg, 0.10)
+			b.Color = fade(u.th.Palette.Fg, 0.35)
+		}
+		if i == 1 {
+			return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, b.Layout)
+		}
+		return b.Layout(gtx)
+	}
+}
+
+// writeTargetLabel prints the file every plan points at, in the header, so
+// the answer to "where does this go?" is always on screen.
+func (u *UI) writeTargetLabel(gtx layout.Context) layout.Dimensions {
+	txt := u.m.WriteTarget()
+	if txt == "" {
+		txt = "no user registry"
+	}
+	l := material.Caption(u.th, txt)
+	l.TextSize = unit.Sp(9)
+	l.Color = fade(u.th.Palette.Fg, 0.45)
+	return l.Layout(gtx)
+}
+
+// banners is the non-fatal note area: shadow file, stale cache, missing
+// shared-mime-info, still-loading. The text is the model's, verbatim.
+//
+// The area is capped: notes are advice, and a wall of advice that pushes the
+// list off the screen helps nobody. What is not shown is counted.
+func (u *UI) banners(gtx layout.Context) layout.Dimensions {
+	bs := u.m.Banners()
+	if len(bs) == 0 {
+		return layout.Dimensions{}
+	}
+	shown := bs
+	if len(shown) > maxBanners {
+		shown = shown[:maxBanners]
+	}
+	ws := make([]layout.Widget, 0, len(shown)+1)
+	for _, b := range shown {
+		b := b
+		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
+			col := fade(u.th.Palette.Fg, 0.4)
+			if b.Kind == BannerWarn {
+				col = warnColor
+			}
+			return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				l := material.Body2(u.th, b.Text)
+				l.TextSize = unit.Sp(10)
+				l.Color = col
+				return l.Layout(gtx)
+			})
+		})
+	}
+	if extra := len(bs) - len(shown); extra > 0 {
+		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
+			l := material.Caption(u.th, fmt.Sprintf("+%d more note(s)", extra))
+			l.TextSize = unit.Sp(9)
+			l.Color = fade(u.th.Palette.Fg, 0.55)
+			return layout.UniformInset(unit.Dp(4)).Layout(gtx, l.Layout)
+		})
+	}
+	bg := mix(u.th.Palette.Bg, warnColor, 0.06)
+	return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		macro := op.Record(gtx.Ops)
+		dims := flexAll(gtx, layout.Vertical, ws)
+		call := macro.Stop()
+		paintRect(gtx, dims.Size, bg)
+		call.Add(gtx.Ops)
+		return dims
+	})
+}
+
+// tabBody is the one place that knows which tab draws what.
+func (u *UI) tabBody(gtx layout.Context) layout.Dimensions {
+	switch u.m.Tab() {
+	case TabApps:
+		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.UniformInset(unit.Dp(24)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(material.H6(u.th, "Applications — coming in phase 7").Layout),
+					layout.Rigid(material.Body2(u.th, "Registering a portable binary, editing an entry and rebuilding the "+
+						"desktop database land in the next phase. The Types tab is fully functional now.").Layout),
+				)
+			})
+		})
+	default:
+		return u.types.Layout(gtx, u.th, u.m, u.icons)
+	}
+}
+
+// statusBar is the bottom line. After Apply it quotes the receipt, which is
+// the whole point of the Receipt type (F20, F21, F22).
+func (u *UI) statusBar(gtx layout.Context) layout.Dimensions {
+	st := u.m.Status()
+	if st.Text == "" {
+		return layout.Dimensions{}
+	}
+	col := fade(u.th.Palette.Fg, 0.35)
+	switch st.Kind {
+	case StatusOK:
+		col = okColor
+	case StatusWarn:
+		col = warnColor
+	case StatusError:
+		col = errColor
+	}
+	return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		l := material.Body2(u.th, st.Text)
+		l.TextSize = unit.Sp(11)
+		l.Color = col
+		return l.Layout(gtx)
+	})
+}
+
+// ------------------------------------------------------------- paint bits ---
+
+var (
+	warnColor = color.NRGBA{R: 0xc0, G: 0x60, B: 0x10, A: 0xff}
+	errColor  = color.NRGBA{R: 0xc0, G: 0x20, B: 0x20, A: 0xff}
+	okColor   = color.NRGBA{R: 0x20, G: 0x70, B: 0x30, A: 0xff}
+	scrim     = color.NRGBA{R: 0, G: 0, B: 0, A: 0x60}
+)
+
+// maxBanners is how many notes the banner area prints before it starts
+// counting instead of listing.
+const maxBanners = 4
+
+// paintRect fills a rectangle at the current clip origin. Callers record
+// their content first, fill, then replay the recorded calls on top.
+func paintRect(gtx layout.Context, size image.Point, c color.NRGBA) {
+	defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
+	paint.ColorOp{Color: c}.Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+}
+
+// mix blends a towards b by t.
+func mix(a, b color.NRGBA, t float32) color.NRGBA {
+	return color.NRGBA{
+		R: byte(float32(a.R)*(1-t) + float32(b.R)*t),
+		G: byte(float32(a.G)*(1-t) + float32(b.G)*t),
+		B: byte(float32(a.B)*(1-t) + float32(b.B)*t),
+		A: byte(float32(a.A)*(1-t) + float32(b.A)*t),
+	}
+}
+
+// fade lightens a foreground colour towards the page background by t.
+func fade(c color.NRGBA, t float32) color.NRGBA {
+	return mix(c, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: c.A}, t)
+}
+
+// flexAll lays out a vertical or horizontal stack of plain widgets. It exists
+// because layout.Flex takes FlexChildren and every list in this file is a
+// slice of widgets.
+func flexAll(gtx layout.Context, axis layout.Axis, ws []layout.Widget) layout.Dimensions {
+	cs := make([]layout.FlexChild, 0, len(ws))
+	for _, w := range ws {
+		w := w
+		cs = append(cs, layout.Rigid(w))
+	}
+	return layout.Flex{Axis: axis}.Layout(gtx, cs...)
+}

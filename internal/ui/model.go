@@ -1,0 +1,1309 @@
+package ui
+
+// This file is the whole brain of the front end. It imports NOTHING from
+// gioui.org (plan §5.5): every string the window prints — badges, provenance,
+// "no default set — would open with X (implicit)" — is produced here, so a
+// test can assert it without a display. If a Layout method ever needs an `if`
+// about MIME or registry semantics, that `if` belongs in this file.
+//
+// Concurrency contract (three rules, no more):
+//
+//   - all state below is touched on the event goroutine only;
+//   - the slow loads (Catalog, the re-seeded MIME database, the descriptions,
+//     the icon index) run in the one goroutine started by Start and post to
+//     msgs, which the frame loop drains at the top of every frame;
+//   - Apply happens inline in the click handler: it is one small file rewrite
+//     and the window is meant to block for it.
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"zen-def/internal/desktop"
+	"zen-def/internal/mime"
+	"zen-def/internal/mimeapps"
+	"zen-def/internal/xdg"
+)
+
+// Tab is which tab is showing. TabApps is phase 7's; the value and the enum
+// exist now so the tab bar needs no new logic later.
+type Tab uint8
+
+const (
+	TabTypes Tab = iota
+	TabApps
+)
+
+// String is the tab bar label.
+func (t Tab) String() string {
+	switch t {
+	case TabApps:
+		return "Applications"
+	}
+	return "Types"
+}
+
+// StatusKind colours the status line.
+type StatusKind uint8
+
+const (
+	StatusInfo StatusKind = iota
+	StatusOK
+	StatusWarn
+	StatusError
+)
+
+// StatusLine is the single line at the bottom of the window. After Apply it
+// is built from the mimeapps.Receipt, never from the intent (§5.4).
+type StatusLine struct {
+	Kind StatusKind
+	Text string
+}
+
+// BannerKind separates a note from something the user may act on.
+type BannerKind uint8
+
+const (
+	BannerNote BannerKind = iota
+	BannerWarn
+)
+
+// Banner is one line of the banner area: a shadow file exists, the desktop
+// database is stale, shared-mime-info is missing, descriptions are loading.
+type Banner struct {
+	Kind   BannerKind
+	Text   string
+	Action string // optional verb, e.g. "Rebuild" (the button is phase 7's)
+}
+
+// Row is one line of the Types list.
+type Row struct {
+	Type        mime.Type // normalised: the key of everything downstream
+	Display     string    // the spelling the database or the registry used
+	Nickname    string    // "pdf", "https link", "Plain text"
+	Description string    // "" until the descriptions land
+	Explicit    string    // the id a file really names; "" when nothing does
+	OwnerBadge  string    // "user" · "shadow" · "system" · "defaults" · ""
+	OwnerPath   string    // the file that owns Explicit
+	Implicit    string    // what a consumer would pick with nothing set (F21)
+	Customised  bool      // has an explicit default ⇒ pinned to the top
+	Found       string    // "extension" | "content" when a typed path resolved
+	Default     string    // right-hand column, ready to print
+}
+
+// Candidate is one app in the detail pane's radio list.
+type Candidate struct {
+	ID       string // desktop id, e.g. "org.kde.kate.desktop"
+	Name     string // localised entry name
+	Exec     string // Argv0, for the "cannot launch" badge
+	Source   string // the .desktop path (xdgctl's FILE column)
+	Badges   []string
+	Declares bool // its MimeType= names the selected type
+	RoleHint bool // its Categories match the type's role
+	Dead     bool // NoDisplay / Hidden / unreachable Exec ⇒ last, never hidden
+	Picked   bool
+}
+
+// Detail is the right-hand pane: everything about the selected type.
+type Detail struct {
+	Type         mime.Type
+	Nickname     string
+	Display      string
+	Description  string
+	Extensions   []string
+	Found        string // "Detected from: extension|content" when a path was typed
+	Explicit     string
+	ExplicitName string // the entry Name of Explicit, when the catalog knows it
+	OwnerBadge   string
+	OwnerPath    string
+	Implicit     string
+	Header       string   // the one sentence that replaces a bare checkbox
+	Added        []string // [Added Associations] chips
+	Candidates   []Candidate
+	SelCandidate int // -1 = nothing picked, which is what F21 demands
+	Footer       string
+}
+
+// MsgKind is what an async load delivered.
+type MsgKind uint8
+
+const (
+	MsgIcons MsgKind = iota
+	MsgApps
+	MsgDB
+)
+
+// Msg is one completed async load. It carries data only; Model.accept folds
+// it in, and accept runs on the event goroutine.
+type Msg struct {
+	Kind   MsgKind
+	Apps   []*desktop.App
+	Report desktop.Report
+	DB     *mime.DB
+	MRep   mime.Report
+	Icons  *desktop.IconIndex
+	Err    error
+}
+
+// Model is all of the application's state, as plain data.
+type Model struct {
+	env    xdg.Env
+	db     *mime.DB
+	apps   []*desktop.App
+	view   *mimeapps.View
+	report mime.Report // what the MIME load found (drives the banners)
+	appRep desktop.Report
+	icons  *desktop.IconIndex
+
+	tab    Tab
+	query  string
+	rows   []Row
+	sel    int
+	detail *Detail
+
+	plan     *mimeapps.Plan
+	planSet  bool
+	planKind planKindT
+	planErr  error
+	status   StatusLine
+	busy     bool
+	banner   []Banner
+
+	// foundBy / foundType describe a path query that resolved: "Detected
+	// from: extension|content" on that one row.
+	foundBy   string
+	foundType mime.Type
+	disp      map[mime.Type]string // normalised type → the spelling we show
+
+	// Assign options the preview dialog exposes as checkboxes. They are
+	// state here rather than widget state so a test can set them and re-plan.
+	addAssoc   bool
+	alsoShadow bool
+
+	// Async bookkeeping.
+	claims  map[mime.Type][]string // type → live ids claiming it, consumer order
+	byID    map[string]*desktop.App
+	pending int
+	msgs    chan Msg
+	notify  func()
+	ctx     context.Context
+	cancel  context.CancelFunc
+}
+
+// NewModel reads the cheap layers synchronously — the registry merge is tens
+// of microseconds and the glob database a few milliseconds — so the first
+// frame already has a full list. The application catalog, the re-seeded
+// universe, the descriptions and the icon index arrive later through Start.
+func NewModel(e xdg.Env) (*Model, error) {
+	if !e.Valid() {
+		return nil, fmt.Errorf("zen-def: $HOME is not resolvable, so there is no user registry to read or write (set HOME or XDG_CONFIG_HOME)")
+	}
+	m := &Model{
+		env:      e,
+		tab:      TabTypes,
+		sel:      -1,
+		addAssoc: true, // F24: GLib's own setter does this, so we match it
+		msgs:     make(chan Msg, 8),
+	}
+	m.ctx, m.cancel = context.WithCancel(context.Background())
+
+	v, err := mimeapps.Merge(e, m.hints())
+	if v == nil {
+		return nil, fmt.Errorf("zen-def: reading the registry: %w", err)
+	}
+	m.view = v
+
+	db, rep := mime.Load(e, m.extra())
+	m.db, m.report = db, rep
+
+	m.recalc()
+	m.refreshBanners()
+	m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
+	return m, nil
+}
+
+// Start launches the one async load goroutine. notify is usually
+// Window.Invalidate: a delivery that lands while the window is idle must
+// still repaint.
+func (m *Model) Start(notify func()) {
+	m.notify = notify
+	m.busy = true
+	m.pending = 3
+	m.refreshBanners()
+	// Snapshot what the goroutine must not read later: the registry keys are
+	// model state, and model state belongs to the event goroutine.
+	keys := m.registryKeys()
+	go m.load(keys)
+}
+
+// Close stops the async goroutine. Safe to call twice.
+func (m *Model) Close() {
+	if m.cancel != nil {
+		m.cancel()
+	}
+}
+
+// load runs off the event goroutine and NEVER touches Model fields; it only
+// produces Msg values. Order: icons (its own goroutine inside desktop), then
+// the catalog, then the universe re-seeded with the app types plus the
+// streamed descriptions.
+func (m *Model) load(regKeys []mime.Type) {
+	go func() {
+		ix := desktop.NewIconIndex(m.env)
+		ix.Wait()
+		m.post(Msg{Kind: MsgIcons, Icons: ix})
+	}()
+
+	apps, arep := desktop.Catalog(m.env)
+	m.post(Msg{Kind: MsgApps, Apps: apps, Report: arep})
+
+	db, mrep := mime.Load(m.env, extraFor(regKeys, appTypesOf(apps)))
+	if err := db.LoadDescriptions(); err != nil {
+		mrep.Notes = append(mrep.Notes, "descriptions incomplete: "+err.Error())
+	}
+	m.post(Msg{Kind: MsgDB, DB: db, MRep: mrep})
+}
+
+// post hands one delivery over, or gives up if the window is gone. The
+// channel is small and the drainer runs every frame, so a send only blocks
+// between frames; the ctx guard keeps a destroyed window from deadlocking.
+func (m *Model) post(msg Msg) {
+	select {
+	case <-m.ctx.Done():
+	case m.msgs <- msg:
+		if m.notify != nil {
+			m.notify()
+		}
+	}
+}
+
+// Drain applies every pending async message. The frame loop calls it before
+// laying out, so a delivery is never a frame late.
+func (m *Model) Drain() {
+	for {
+		select {
+		case msg := <-m.msgs:
+			m.accept(msg)
+		default:
+			return
+		}
+	}
+}
+
+// keep is the selection marker that survives a rebuild: the type, not the index.
+type keep struct {
+	Type mime.Type
+	Pick string
+}
+
+// accept folds one async delivery into the state. Event goroutine only.
+func (m *Model) accept(msg Msg) {
+	focus := keep{Pick: "-"}
+	if m.sel >= 0 && m.sel < len(m.rows) {
+		focus.Type = m.rows[m.sel].Type
+		if m.detail != nil {
+			focus.Pick = m.pickedID()
+		}
+	}
+	switch msg.Kind {
+	case MsgIcons:
+		m.icons = msg.Icons
+	case MsgApps:
+		m.apps = msg.Apps
+		m.appRep = msg.Report
+		m.buildIndexes()
+	case MsgDB:
+		if msg.DB != nil {
+			m.db = msg.DB
+		}
+		m.report = msg.MRep
+	}
+	if msg.Err != nil {
+		m.report.Notes = append(m.report.Notes, msg.Err.Error())
+	}
+	if m.pending > 0 {
+		m.pending--
+	}
+	m.busy = m.pending > 0
+
+	m.recalc()
+	m.restore(focus)
+	// The banners are state too, and two of them are ABOUT the loads: without
+	// this the "loading installed applications…" note would outlive every
+	// delivery, and the catalog notes (a shadowed id, a stale cache) would only
+	// appear after a manual Refresh.
+	m.refreshBanners()
+}
+
+// buildIndexes prepares the two lookups the rows and the candidates need:
+// id → app, and type → the ids a consumer would try in order (F19: the
+// user directory first, then the data dirs left to right, then alphabetical —
+// which is what update-desktop-database sorts by, F36).
+func (m *Model) buildIndexes() {
+	m.byID = make(map[string]*desktop.App, len(m.apps))
+	m.claims = map[mime.Type][]string{}
+
+	ordered := append([]*desktop.App(nil), m.apps...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		oi, oj := originRank(ordered[i].Origin), originRank(ordered[j].Origin)
+		if oi != oj {
+			return oi < oj
+		}
+		return ordered[i].ID < ordered[j].ID
+	})
+	for _, a := range ordered {
+		m.byID[a.ID] = a
+		if a.ExecState != desktop.ExecOK {
+			continue // F20: a consumer will not reach this one, so it is not the implicit pick
+		}
+		if a.Hidden {
+			// A Hidden=true entry is "treated the same way as a deleted entry"
+			// (desktop-entry spec): it is in the mimeinfo.cache, which is why
+			// update-desktop-database indexes it (F36), but no consumer offers it.
+			// NoDisplay stays: those are hidden from menus only, and a real
+			// handler (the geo one in the fixture) is NoDisplay.
+			continue
+		}
+		for _, t := range a.Mimes {
+			n := mime.Normalize(t)
+			m.claims[n] = append(m.claims[n], a.ID)
+		}
+	}
+}
+
+// originRank is the order a consumer consults the caches in: the user's own
+// applications directory beats every system one (plan §5.1 read order).
+func originRank(k xdg.LayerKind) int {
+	if k == xdg.LayerUserApps {
+		return 0
+	}
+	return 1
+}
+
+// ------------------------------------------------------------- the row list ---
+
+// RowsFor is the row list a query produces, with the customised types pinned
+// to the top. It changes no state, so a test can call it directly.
+func (m *Model) RowsFor(q string) []Row {
+	return m.rowsFor(m.resolveQuery(q))
+}
+
+// queryResult is what a query means: the universe entries it selects, and
+// the "Detected from" marker when it was a path that resolved.
+type queryResult struct {
+	entries   []mime.Entry
+	foundType mime.Type
+	foundBy   string
+}
+
+// rowsFor decorates a resolved query. foundType is carried in the argument
+// rather than in the Model so RowsFor stays free of side effects.
+func (m *Model) rowsFor(qr queryResult) []Row {
+	rows := make([]Row, 0, len(qr.entries))
+	for _, e := range qr.entries {
+		r := m.decorate(e)
+		if e.Type == qr.foundType && qr.foundBy != "" {
+			r.Found = qr.foundBy
+		}
+		rows = append(rows, r)
+	}
+	// Customised first, everything else in the order Search/All produced.
+	sort.SliceStable(rows, func(i, j int) bool {
+		return rows[i].Customised && !rows[j].Customised
+	})
+	return rows
+}
+
+// resolveQuery turns a query into the universe entries it selects.
+//
+// A query starting with "/" or "~" is a PATH, not a search term (plan §5.2:
+// Search does not handle paths): it is resolved through db.FromPath, which
+// sniffs the content when no glob matches (F5: no *.conf glob exists), and
+// the answer becomes the first row with its "Detected from" marker. Otherwise
+// the database's tiering answers, and any app whose id or Exec basename
+// matches adds the types it declares — the Mimic lesson that people search
+// for "kate", not for "text/plain".
+func (m *Model) resolveQuery(q string) queryResult {
+	var qr queryResult
+	q = strings.TrimSpace(q)
+	if q == "" {
+		qr.entries = m.db.All()
+		return qr
+	}
+	if isPathQuery(q) {
+		abs := m.expandPath(q)
+		t, by, err := m.db.FromPath(abs)
+		if err == nil {
+			qr.foundType, qr.foundBy = t, byName(by)
+			head := []mime.Entry{{Type: t, Display: m.displayType(t), Nickname: m.db.Nickname(t)}}
+			rest := m.db.Search(string(t), 0)
+			qr.entries = append(head, without(rest, t)...)
+			return qr
+		}
+		qr.entries = m.db.Search(filepath.Base(q), 0)
+		return qr
+	}
+
+	hits := m.db.Search(q, 0)
+	seen := map[mime.Type]bool{}
+	for _, e := range hits {
+		seen[e.Type] = true
+	}
+	var extra []mime.Entry
+	for _, a := range m.appsMatching(q) {
+		for _, t := range a.Mimes {
+			n := mime.Normalize(t)
+			if seen[n] {
+				continue
+			}
+			seen[n] = true
+			extra = append(extra, mime.Entry{Type: n, Display: m.displayType(n), Nickname: m.db.Nickname(n)})
+		}
+	}
+	qr.entries = append(hits, extra...)
+	return qr
+}
+
+// appsMatching is the desktop id / Exec basename half of the search.
+func (m *Model) appsMatching(q string) []*desktop.App {
+	lq := strings.ToLower(q)
+	var out []*desktop.App
+	for _, a := range m.apps {
+		base := strings.TrimSuffix(strings.ToLower(a.ID), ".desktop")
+		if strings.Contains(base, lq) || strings.EqualFold(base, lq) {
+			out = append(out, a)
+			continue
+		}
+		if a.Argv0 != "" && strings.Contains(strings.ToLower(filepath.Base(a.Argv0)), lq) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func isPathQuery(q string) bool {
+	return strings.HasPrefix(q, "/") || strings.HasPrefix(q, "~/") || q == "~"
+}
+
+// expandPath resolves "~" against the Env, never against os.Getenv (plan §4:
+// no path is invented from the process environment twice).
+func (m *Model) expandPath(p string) string {
+	if p == "~" {
+		return m.env.Home
+	}
+	if strings.HasPrefix(p, "~/") {
+		return filepath.Join(m.env.Home, p[2:])
+	}
+	return filepath.Clean(p)
+}
+
+func without(es []mime.Entry, t mime.Type) []mime.Entry {
+	out := es[:0:0]
+	for _, e := range es {
+		if e.Type != t {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func byName(b mime.By) string {
+	if b == mime.ByContent {
+		return "content"
+	}
+	return "extension"
+}
+
+// decorate turns one universe entry into a printable Row, pulling the
+// explicit default, its owner badge and the implicit guess out of the view.
+func (m *Model) decorate(e mime.Entry) Row {
+	t := e.Type
+	r := Row{Type: t, Display: string(e.Display), Nickname: e.Nickname, Description: m.db.Description(t)}
+	if val, ok := m.view.ExplicitDefault(t); ok {
+		r.Explicit = displayID(val)
+		r.OwnerBadge = ownerBadge(val.Owner.Kind)
+		r.OwnerPath = val.Owner.Path
+		r.Customised = true
+		r.Default = r.Explicit + " · " + r.OwnerBadge
+	} else {
+		r.Implicit = m.implicit(t)
+		if r.Implicit != "" {
+			r.Default = "none set · implicit: " + r.Implicit
+		} else {
+			r.Default = "no default set"
+		}
+	}
+	if t == m.foundType && m.foundBy != "" {
+		r.Found = m.foundBy
+	}
+	return r
+}
+
+// displayID prints a [Default Applications] value losslessly: a ";-list" keeps
+// every id (F8), because showing only the first would hide what a consumer
+// falls back to.
+func displayID(v mimeapps.Value) string {
+	if len(v.IDs) == 0 {
+		if v.Raw == "" {
+			return "(empty)"
+		}
+		return v.Raw
+	}
+	return strings.Join(v.IDs, "; ")
+}
+
+// ownerBadge is the provenance word the row and the detail pane print. The
+// vocabulary is the plan's: explicit · user / shadow / system / defaults.
+func ownerBadge(k xdg.LayerKind) string {
+	switch k {
+	case xdg.LayerShadowRegistry:
+		return "shadow"
+	case xdg.LayerUser:
+		return "user"
+	case xdg.LayerDefaults:
+		return "defaults"
+	case xdg.LayerConfigDirs, xdg.LayerDataApps, xdg.LayerLegacy:
+		return "system"
+	}
+	return "other"
+}
+
+// SetQuery replaces the search text and rebuilds the list.
+func (m *Model) SetQuery(q string) {
+	if q == m.query {
+		return
+	}
+	m.query = q
+	m.recalc()
+}
+
+// recalc rebuilds the rows and the detail pane from the current query.
+func (m *Model) recalc() {
+	qr := m.resolveQuery(m.query)
+	m.foundType, m.foundBy = qr.foundType, qr.foundBy
+	m.disp = nil
+	m.rows = m.rowsFor(qr)
+	switch {
+	case len(m.rows) == 0:
+		m.sel = -1
+		m.detail = nil
+	case m.sel < 0 || m.sel >= len(m.rows):
+		m.Select(0)
+	default:
+		m.detail = m.buildDetail(m.rows[m.sel].Type)
+	}
+}
+
+// restore puts the selection back on the type it was on before a rebuild.
+func (m *Model) restore(k keep) {
+	for i := range m.rows {
+		if m.rows[i].Type == k.Type {
+			m.sel = i
+			m.detail = m.buildDetail(k.Type)
+			if k.Pick != "" && k.Pick != "-" {
+				for j := range m.detail.Candidates {
+					if m.detail.Candidates[j].ID == k.Pick {
+						m.pickCandidate(j)
+						break
+					}
+				}
+			}
+			return
+		}
+	}
+	if len(m.rows) > 0 {
+		m.Select(0)
+	}
+}
+
+// Select makes row i the selected type. Out-of-range is ignored, not fatal:
+// a list click and a query change can race within one frame.
+func (m *Model) Select(i int) {
+	if i < 0 || i >= len(m.rows) {
+		return
+	}
+	m.sel = i
+	m.detail = m.buildDetail(m.rows[i].Type)
+}
+
+// Selected is the selected row, or nil.
+func (m *Model) Selected() *Row {
+	if m.sel < 0 || m.sel >= len(m.rows) {
+		return nil
+	}
+	return &m.rows[m.sel]
+}
+
+// Rows is the visible list.
+func (m *Model) Rows() []Row { return m.rows }
+
+// Detail is the right-hand pane's content, or nil when nothing is selected.
+func (m *Model) DetailData() *Detail { return m.detail }
+
+// ------------------------------------------------------------- the detail ---
+
+// buildDetail answers "what opens this type, and why" plus "what could".
+func (m *Model) buildDetail(t mime.Type) *Detail {
+	d := &Detail{
+		Type:         t,
+		Nickname:     m.db.Nickname(t),
+		Display:      m.displayOf(t),
+		Description:  m.db.Description(t),
+		SelCandidate: -1,
+		Footer:       m.footer(),
+	}
+	if t == m.foundType {
+		d.Found = m.foundBy // "Detected from: extension|content", path queries only
+	}
+	for _, ext := range m.db.ExtensionsOf(t) {
+		d.Extensions = append(d.Extensions, "."+ext)
+	}
+	if val, ok := m.view.ExplicitDefault(t); ok {
+		d.Explicit = displayID(val)
+		d.OwnerBadge = ownerBadge(val.Owner.Kind)
+		d.OwnerPath = val.Owner.Path
+		d.ExplicitName = m.nameOf(d.Explicit)
+		d.Header = fmt.Sprintf("Explicit default: %s (%s), from %s (%s).", d.Explicit, d.ExplicitName, d.OwnerPath, d.OwnerBadge)
+	} else {
+		d.Implicit = m.implicit(t)
+		if d.Implicit != "" {
+			d.Header = fmt.Sprintf("no default set — would open with %s (implicit)", m.nameOf(d.Implicit))
+		} else {
+			d.Header = "no default set — nothing installed claims this type either"
+		}
+	}
+	d.Added = m.view.Added[t]
+	d.Candidates = m.candidates(t)
+	// Only an EXPLICIT default may pre-select, and only when the line names
+	// exactly one id. The implicit value is a consumer's guess and the two
+	// oracles disagree about it (F21), so pre-ticking it would let Apply write
+	// a guess — Mimic's shipped bug.
+	if d.Explicit != "" && !strings.Contains(d.Explicit, ";") && !strings.Contains(d.Explicit, " ") {
+		for i := range d.Candidates {
+			if d.Candidates[i].ID == d.Explicit {
+				d.SelCandidate = i
+				d.Candidates[i].Picked = true
+				break
+			}
+		}
+	}
+	return d
+}
+
+// candidates lists EVERY installed app (F1: 176 of 208 declare no MimeType
+// at all), ordered: role hint → declares this type → everything else,
+// alphabetical inside each bucket, with the apps GLib would hide kept,
+// labelled, and put last (F20, D15).
+func (m *Model) candidates(t mime.Type) []Candidate {
+	role, hasRole := mime.RoleOf(t)
+	out := make([]Candidate, 0, len(m.apps))
+	for _, a := range m.apps {
+		c := Candidate{
+			ID:       a.ID,
+			Name:     a.Name,
+			Exec:     a.Argv0,
+			Source:   a.SourcePath,
+			Declares: a.Claims(t),
+		}
+		if c.Name == "" {
+			c.Name = a.ID
+		}
+		if hasRole && categoryMatches(a.Categories, role) {
+			c.RoleHint = true
+			c.Badges = append(c.Badges, "role: "+string(role))
+		}
+		if c.Declares {
+			c.Badges = append(c.Badges, "declares this type")
+		}
+		if a.Origin == xdg.LayerUserApps {
+			c.Badges = append(c.Badges, "user entry")
+		}
+		if st := a.ExecState.String(); st != "ok" {
+			c.Dead = true
+			c.Badges = append(c.Badges, st)
+		}
+		if a.NoDisplay {
+			c.Dead = true
+			c.Badges = append(c.Badges, "NoDisplay")
+		}
+		if a.Hidden {
+			c.Dead = true
+			c.Badges = append(c.Badges, "Hidden")
+		}
+		out = append(out, c)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		bi, bj := bucket(out[i]), bucket(out[j])
+		if bi != bj {
+			return bi < bj
+		}
+		if c := strings.Compare(strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)); c != 0 {
+			return c < 0
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// bucket is the candidate order: 0 role hint, 1 declares the type, 2 the
+// rest, 3 the apps GLib would not launch at all.
+func bucket(c Candidate) int {
+	if c.Dead {
+		return 3
+	}
+	switch {
+	case c.RoleHint:
+		return 0
+	case c.Declares:
+		return 1
+	}
+	return 2
+}
+
+// categoryMatches is the role's Category hint from the plan §5.2 table.
+func categoryMatches(cats string, r mime.Role) bool {
+	want := roleCategory[r]
+	if want == "" || cats == "" {
+		return false
+	}
+	for _, c := range strings.Split(cats, ";") {
+		if strings.EqualFold(strings.TrimSpace(c), want) {
+			return true
+		}
+	}
+	return false
+}
+
+// roleCategory is the plan's Category hint column. The type lists live in
+// internal/mime/roles.go; only the human-facing category is here, because it
+// is a display hint and nothing else may decide from it.
+var roleCategory = map[mime.Role]string{
+	mime.RoleWebBrowser: "WebBrowser",
+	mime.RoleMailReader: "Email",
+	mime.RoleTextEditor: "TextEditor",
+	mime.RoleFiles:      "FileManager",
+	mime.RoleTerminal:   "TerminalEmulator",
+	mime.RoleImages:     "Graphics",
+	mime.RolePDF:        "Viewer",
+	mime.RoleVideo:      "AudioVideo",
+}
+
+// implicit is "what a consumer picks with nothing set" — shown, never
+// written, never pre-selected (F21, D14).
+func (m *Model) implicit(t mime.Type) string {
+	if id, ok := m.view.Implicit[t]; ok {
+		return id
+	}
+	if ids := m.claims[mime.Normalize(t)]; len(ids) > 0 {
+		return ids[0]
+	}
+	return ""
+}
+
+func (m *Model) nameOf(id string) string {
+	if a, ok := m.byID[id]; ok && a.Name != "" {
+		return a.Name
+	}
+	return strings.TrimSuffix(id, ".desktop")
+}
+
+func (m *Model) displayOf(t mime.Type) string { return string(m.displayType(t)) }
+
+// displayType is the spelling the universe row carries: the first one we met,
+// so the user recognises their own typing (F23). "" when the database has no
+// row for it, which the caller reads as "print the normalised form".
+func (m *Model) displayType(t mime.Type) mime.Type {
+	if m.disp == nil && m.db != nil {
+		m.disp = make(map[mime.Type]string)
+		for _, e := range m.db.All() {
+			m.disp[e.Type] = string(e.Display)
+		}
+	}
+	if s, ok := m.disp[t]; ok {
+		return mime.Type(s)
+	}
+	return t
+}
+
+// PickCandidate ticks candidate i. Out-of-range clears the tick, which is how
+// the user says "actually, no change".
+func (m *Model) PickCandidate(i int) {
+	if m.detail == nil {
+		return
+	}
+	m.pickCandidate(i)
+	m.plan = nil
+}
+
+func (m *Model) pickCandidate(i int) {
+	if m.detail == nil {
+		return
+	}
+	for j := range m.detail.Candidates {
+		m.detail.Candidates[j].Picked = j == i
+	}
+	if i >= 0 && i < len(m.detail.Candidates) {
+		m.detail.SelCandidate = i
+	} else {
+		m.detail.SelCandidate = -1
+	}
+}
+
+func (m *Model) pickedID() string {
+	if m.detail == nil || m.detail.SelCandidate < 0 || m.detail.SelCandidate >= len(m.detail.Candidates) {
+		return ""
+	}
+	return m.detail.Candidates[m.detail.SelCandidate].ID
+}
+
+// ------------------------------------------------------------------ plan ---
+
+// SetAddAssoc is the preview dialog's "[Added Associations]" checkbox (F24).
+func (m *Model) SetAddAssoc(on bool) {
+	m.addAssoc = on
+	m.Replan()
+}
+
+// SetAlsoShadow is the D16 checkbox: also patch the session shadow file, the
+// one that beats ours for both consumers (F22).
+func (m *Model) SetAlsoShadow(on bool) {
+	m.alsoShadow = on
+	m.Replan()
+}
+
+// Replan rebuilds the open plan after an option changed. It is the seam the
+// preview dialog uses; with no plan open it does nothing.
+func (m *Model) Replan() {
+	if m.planSet {
+		switch m.planKind {
+		case planSet:
+			m.BuildPlan()
+		case planUnset:
+			m.UnsetPlan()
+		}
+	}
+}
+
+// BuildPlan makes the picked candidate the default for the selected type.
+func (m *Model) BuildPlan() {
+	m.plan, m.planErr = nil, nil
+	if m.detail == nil {
+		return
+	}
+	id := m.pickedID()
+	if id == "" {
+		m.planErr = fmt.Errorf("no application picked — click one in the list first")
+		return
+	}
+	d, err := m.doc()
+	if err != nil {
+		m.planErr = err
+		return
+	}
+	p, err := mimeapps.PlanSetDefault(m.env, d, m.detail.Type, id, m.options())
+	if err != nil {
+		m.planErr = err
+		return
+	}
+	m.plan, m.planSet, m.planKind = p, true, planSet
+	if p.IsNoop() {
+		// "Already correct" is not a change to confirm: no dialog, no write,
+		// and a status line that says so (D14, and the reason IsNoop exists).
+		m.status = m.alreadySet(id)
+		return
+	}
+	m.status = StatusLine{Kind: StatusInfo, Text: m.previewSentence(p, id)}
+}
+
+// alreadySet is the IsNoop sentence: the value is there and the file that
+// already says so is named.
+func (m *Model) alreadySet(id string) StatusLine {
+	t := m.detail.Type
+	if val, ok := m.view.ExplicitDefault(t); ok && displayID(val) == id {
+		return StatusLine{Kind: StatusInfo, Text: fmt.Sprintf("%s is already set to %s in %s — nothing to write.",
+			t, id, val.Owner.Path)}
+	}
+	return StatusLine{Kind: StatusInfo, Text: fmt.Sprintf("%s is already set that way — nothing to write.", t)}
+}
+
+// UnsetPlan plans the removal of the explicit default for the selected type.
+func (m *Model) UnsetPlan() {
+	m.plan, m.planErr = nil, nil
+	if m.detail == nil {
+		return
+	}
+	d, err := m.doc()
+	if err != nil {
+		m.planErr = err
+		return
+	}
+	p, err := mimeapps.PlanUnsetDefault(m.env, d, m.detail.Type, m.options())
+	if err != nil {
+		m.planErr = err
+		return
+	}
+	m.plan, m.planSet, m.planKind = p, true, planUnset
+	if p.IsNoop() {
+		m.status = StatusLine{Kind: StatusInfo, Text: fmt.Sprintf("%s has no explicit default in %s to remove.", m.detail.Type, d.Path)}
+		return
+	}
+	m.status = StatusLine{Kind: StatusInfo, Text: fmt.Sprintf("Remove the %s default from %s.", m.detail.Type, d.Path)}
+}
+
+// CancelPlan closes the preview without writing anything.
+func (m *Model) CancelPlan() {
+	m.plan, m.planSet, m.planErr = nil, false, nil
+	m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
+}
+
+// Plan is the open plan, or nil.
+func (m *Model) Plan() *mimeapps.Plan { return m.plan }
+
+// Dialog is which modal is above the tabs: DialogNone, or the preview of an
+// open plan. Phase 7 adds DialogWizard and one case in layout.go.
+type Dialog uint8
+
+const (
+	DialogNone Dialog = iota
+	DialogPreview
+)
+
+// DialogOpen reports which modal the frame should draw.
+func (m *Model) DialogOpen() Dialog {
+	if m.plan != nil && !m.plan.IsNoop() {
+		return DialogPreview
+	}
+	return DialogNone
+}
+
+// CanAssign is the [Set default] button's enable rule: a type, a picked
+// candidate, and the pick is not already the explicit value.
+func (m *Model) CanAssign() bool {
+	return m.detail != nil && m.pickedID() != "" && m.pickedID() != m.detail.Explicit
+}
+
+// CanUnset is the [Unset] button's enable rule: only a default some file
+// really names can be removed (F21 — never offer to undo a guess).
+func (m *Model) CanUnset() bool {
+	return m.detail != nil && m.detail.Explicit != ""
+}
+
+// ShadowOption is the D16 checkbox's label: the session shadow that beats our
+// file, or "" when there is none and the checkbox must not appear.
+func (m *Model) ShadowOption() string {
+	for _, s := range m.env.ShadowRegistries() {
+		if s.Wins {
+			return s.Path
+		}
+	}
+	return ""
+}
+
+// AddAssocOn / AlsoShadowOn report the two plan options for the dialog.
+func (m *Model) AddAssocOn() bool   { return m.addAssoc }
+func (m *Model) AlsoShadowOn() bool { return m.alsoShadow }
+
+// PlanErr is why the last plan attempt failed ("" when it did not).
+func (m *Model) PlanErr() error { return m.planErr }
+
+type planKindT uint8
+
+const (
+	planNone planKindT = iota
+	planSet
+	planUnset
+)
+
+// doc loads the registry document the plan edits. Missing is deliberate: a
+// first-time box has no ~/.config/mimeapps.list, and the plan must still be
+// able to create it with the right mode.
+func (m *Model) doc() (*mimeapps.Doc, error) {
+	target := m.env.RegistryWriteTarget()
+	if target == "" {
+		return nil, fmt.Errorf("no XDG_CONFIG_HOME: there is no file to write")
+	}
+	d, err := mimeapps.Missing(target, 0)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", target, err)
+	}
+	return d, nil
+}
+
+func (m *Model) options() mimeapps.PlanOptions {
+	return mimeapps.PlanOptions{
+		AddAssoc:        m.addAssoc,
+		AlsoWriteShadow: m.alsoShadow,
+		Hints:           m.hints(),
+	}
+}
+
+// hints is how this package tells mimeapps about the world it cannot read:
+// who claims a type (for the implicit value) and which ids have an Exec we
+// cannot reach (F20). Both are nil-safe when the catalog has not landed.
+func (m *Model) hints() mimeapps.Hints {
+	mu := m // same goroutine; no lock by contract
+	return mimeapps.Hints{
+		ClaimedBy: func(t mime.Type) []string {
+			return mu.claims[mime.Normalize(t)]
+		},
+		ExecProblem: func(id string) string {
+			a, ok := mu.byID[id]
+			if !ok || a.ExecState == desktop.ExecOK {
+				return ""
+			}
+			why := a.ExecProblem
+			if why == "" {
+				why = a.ExecState.String()
+			}
+			target := a.Argv0
+			if target == "" {
+				target = id
+			}
+			return fmt.Sprintf("%s: %s", target, why)
+		},
+	}
+}
+
+// extra seeds the MIME universe with what the registry alone can see.
+func (m *Model) extra() mime.Extra {
+	return extraFor(m.registryKeys(), nil)
+}
+
+func extraFor(reg, apps []mime.Type) mime.Extra {
+	return mime.Extra{RegistryKeys: reg, AppTypes: apps}
+}
+
+// registryKeys is every key of every layer, both sections (F23: a key that
+// only exists in [Default Applications] must still be a listable row).
+func (m *Model) registryKeys() []mime.Type {
+	if m.view == nil {
+		return nil
+	}
+	out := make([]mime.Type, 0, len(m.view.Default)+len(m.view.Added))
+	for t := range m.view.Default {
+		out = append(out, t)
+	}
+	for t := range m.view.Added {
+		out = append(out, t)
+	}
+	return out
+}
+
+func appTypesOf(apps []*desktop.App) []mime.Type {
+	out := make([]mime.Type, 0, 32)
+	for _, a := range apps {
+		out = append(out, a.Mimes...)
+	}
+	return out
+}
+
+// ----------------------------------------------------------------- apply ---
+
+// Apply writes the open plan. It is called inline from the click handler: one
+// small file rewrite, and the window is meant to block for it (§5.5).
+//
+// The status line is built from the RECEIPT, not from the plan: what the
+// registry answers now, which file owns it, and every note the writer left
+// (a shadow that still wins, a symlink written through, a stopped list).
+func (m *Model) Apply() error {
+	if m.plan == nil {
+		m.status = StatusLine{Kind: StatusError, Text: "Nothing to apply: no plan is open."}
+		return fmt.Errorf("no plan open")
+	}
+	p := m.plan
+	if p.IsNoop() {
+		// Zero writes means zero calls to the writer. Applying it anyway would
+		// ask the receipt to verify a change the plan never contained.
+		m.plan, m.planSet = nil, false
+		m.status = m.alreadySet(m.pickedID())
+		return nil
+	}
+	r, err := mimeapps.Apply(p)
+	m.plan, m.planSet = nil, false
+	m.status = statusFromReceipt(r, err)
+	if err != nil {
+		return err
+	}
+	m.Refresh()
+	return nil
+}
+
+// statusFromReceipt is the F20/F21/F22 honesty gate: the sentence quotes the
+// value the registry really holds and the file that owns it, and repeats
+// every note the writer produced.
+func statusFromReceipt(r mimeapps.Receipt, err error) StatusLine {
+	var b strings.Builder
+	switch {
+	case err != nil:
+		b.WriteString("Not fully applied: ")
+		b.WriteString(err.Error())
+	default:
+		fmt.Fprintf(&b, "Done — %d file(s) written. ", r.WrittenCount())
+		if r.Type != "" {
+			fmt.Fprintf(&b, "%s → ", r.Type)
+			if r.Explicit == "" {
+				b.WriteString("no explicit default")
+			} else {
+				fmt.Fprintf(&b, "%s (explicit, %s)", r.Explicit, orNone(r.ExplicitOwner))
+			}
+		}
+	}
+	for _, n := range r.Notes {
+		b.WriteString(" · ")
+		b.WriteString(n)
+	}
+	kind := StatusOK
+	if err != nil {
+		kind = StatusError
+	} else if len(r.Notes) > 0 {
+		kind = StatusWarn
+	}
+	return StatusLine{Kind: kind, Text: b.String()}
+}
+
+func orNone(p string) string {
+	if p == "" {
+		return "no file"
+	}
+	return p
+}
+
+// Refresh re-reads the registry and rebuilds everything. Called after a write
+// and by the [Refresh] button.
+func (m *Model) Refresh() {
+	focus := keep{Pick: "-"}
+	if m.sel >= 0 && m.sel < len(m.rows) {
+		focus.Type = m.rows[m.sel].Type
+		focus.Pick = m.pickedID()
+	}
+	v, err := mimeapps.Merge(m.env, m.hints())
+	if v != nil {
+		m.view = v
+	} else if err != nil {
+		m.status = StatusLine{Kind: StatusError, Text: "Could not re-read the registry: " + err.Error()}
+	}
+	m.foundBy = ""
+	m.recalc()
+	m.restore(focus)
+	m.refreshBanners()
+}
+
+// ------------------------------------------------------- banners, status ---
+
+// refreshBanners is the non-fatal note area: a shadow file that wins or waits,
+// a stale desktop database, a missing shared-mime-info, descriptions loading.
+func (m *Model) refreshBanners() {
+	var out []Banner
+	for _, s := range m.env.ShadowRegistries() {
+		if s.Wins {
+			out = append(out, Banner{Kind: BannerWarn, Text: s.Why})
+		} else {
+			out = append(out, Banner{Kind: BannerNote, Text: s.Why})
+		}
+	}
+	// Report.Missing lists every directory the loader asked for, including the
+	// per-user overlay most boxes simply do not have (~/.local/share/mime) — on
+	// a healthy box that is two "missing" files and a false alarm in the
+	// banner. The honest test is whether ANY system source was parsed: the
+	// plan's banner is "shared-mime-info not found", not "the optional user
+	// database is absent".
+	if len(m.report.Sources) == 0 {
+		out = append(out, Banner{Kind: BannerWarn,
+			Text: "shared-mime-info was not found — extension lookup is limited to the built-in list"})
+	}
+	for _, note := range m.report.Notes {
+		out = append(out, Banner{Kind: BannerNote, Text: note})
+	}
+	// The catalog's notes are per-application chatter (which ids share a
+	// binary, which id the user directory shadows): true information, but
+	// Applications-tab material, and dozens of them on a real desktop — enough
+	// to push the type list out of the window. What the user cannot learn
+	// anywhere else is that entries were LOST, so that is the banner.
+	if n := len(m.appRep.Skipped); n > 0 {
+		out = append(out, Banner{Kind: BannerWarn,
+			Text: fmt.Sprintf("%d installed .desktop entry(ies) could not be read — they are listed in the Applications tab", n)})
+	}
+	if m.busy {
+		out = append(out, Banner{Kind: BannerNote, Text: "loading installed applications and descriptions…"})
+	}
+	m.banner = out
+}
+
+// Banners is the note area's content.
+func (m *Model) Banners() []Banner { return m.banner }
+
+// Status is the bottom line.
+func (m *Model) Status() StatusLine { return m.status }
+
+// Busy reports that an async load is still out.
+func (m *Model) Busy() bool { return m.busy }
+
+// Tab is the shown tab.
+func (m *Model) Tab() Tab { return m.tab }
+
+// SetTab switches tabs. Phase 7 fills in TabApps' body; the switch is here.
+func (m *Model) SetTab(t Tab) { m.tab = t }
+
+// WriteTarget is the file a plan would write, shown in the footer.
+func (m *Model) WriteTarget() string { return m.env.RegistryWriteTarget() }
+
+func (m *Model) footer() string {
+	t := m.WriteTarget()
+	if t == "" {
+		return "Writes one line to the user registry (XDG_CONFIG_HOME is not set)"
+	}
+	return "Writes one line to " + t
+}
+
+// previewSentence is the plain-English line of the preview dialog: what is
+// about to happen, in one sentence, with the count of files afterwards.
+func (m *Model) previewSentence(p *mimeapps.Plan, id string) string {
+	t := m.detail.Type
+	return fmt.Sprintf("Set %s as the default for %s (%s). Files written: %d.",
+		m.nameOf(id), t, m.db.Nickname(t), len(p.Writes))
+}
+
+// PreviewSentence is the plain-English summary of the open plan.
+func (m *Model) PreviewSentence() string {
+	if m.plan == nil || m.detail == nil {
+		return ""
+	}
+	return m.previewSentence(m.plan, m.pickedID())
+}
+
+// Icons is the icon index, nil until the scan lands.
+func (m *Model) Icons() *desktop.IconIndex { return m.icons }
+
+// IconFor resolves an entry's Icon= value to a PNG path ("" ⇒ letter badge).
+func (m *Model) IconFor(id string, px int) (raw, path string) {
+	a, ok := m.byID[id]
+	if !ok {
+		return "", ""
+	}
+	if m.icons == nil {
+		return a.Icon, ""
+	}
+	return a.Icon, m.icons.Get(a.Icon, px)
+}
+
+// App returns the catalog entry for a desktop id, or nil.
+func (m *Model) App(id string) *desktop.App { return m.byID[id] }
+
+// Env exposes the resolved XDG environment (read-only).
+func (m *Model) Env() xdg.Env { return m.env }
+
+// View exposes the merged registry view (read-only).
+func (m *Model) View() *mimeapps.View { return m.view }
+
+// Apps is the installed application catalog.
+func (m *Model) Apps() []*desktop.App { return m.apps }
+
+// Sel is the index of the selected row, -1 when the list is empty.
+func (m *Model) Sel() int { return m.sel }
+
+// QueryShown is the current search text (the editor owns the caret; the
+// model owns the meaning).
+func (m *Model) QueryShown() string { return m.query }
