@@ -1,0 +1,16 @@
+[Desktop Entry]
+GenericName=Text Editor
+GenericName[th]=เครื่องมือแก้ไขข้อความ
+Name=Kate
+Name[en_GB]=Kate
+Name[th]=Kate
+Name[nan_TW@latin]=Kate
+Comment=Advanced Text Editor
+Comment[th]=แก้ไขแฟ้มข้อความ
+Exec=kate -b %U
+Icon=kate
+Type=Application
+MimeType=text/plain;inode/directory;
+Keywords=text;editor;code;
+Categories=Qt;KDE;TextEditor;
+X-KDE-HasTempFileOption=true

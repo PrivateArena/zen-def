@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Hidden Kate
+Comment=Hidden=true entry on the same binary as org.kde.kate.desktop (badge + sibling witness)
+Exec=kate -b %U
+Hidden=true
+MimeType=text/plain;
