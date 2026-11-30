@@ -17,3 +17,6 @@
 
 # zen-run's scratch directory (the watcher's own state next to the tree).
 /.zenmcp/
+
+# exclude oneshot prototypes or old plans
+/.scratch/

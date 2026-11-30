@@ -345,14 +345,16 @@ Roles (`internal/mime/roles.go`) — the "Common tasks" strip, each a fixed type
 
 | Role | Types | Category hint | Field code |
 |---|---|---|---|
-| Web browser | `x-scheme-handler/http`, `x-scheme-handler/https`, `text/html`, `application/xhtml+xml`, `text/xml` | `WebBrowser` | `%u` |
+| Web browser | `x-scheme-handler/http`, `x-scheme-handler/https`, `text/html`, `application/xhtml+xml`, `application/xml` | `WebBrowser` | `%u` |
 | Email | `x-scheme-handler/mailto`, `text/rfc822-headers` | `Email` | `%u` |
 | Text editor | `text/plain` | `TextEditor` | `%F` |
 | Files | `inode/directory`, `x-scheme-handler/trash` | `FileManager` | `%F` |
 | Terminal | `x-scheme-handler/term` | `TerminalEmulator` | — |
 | Images | `image/png`, `image/jpeg` | `Viewer;Graphics` | `%F` |
 | PDF | `application/pdf` | `Viewer` | `%F` |
-| Video | `video/x-matroska`, `video/mp4` | `AudioVideo` | `%F` |
+| Video | `video/matroska`, `video/mp4` | `AudioVideo` | `%F` |
+
+The shipped table has grown past this list: twelve rows now — the eight above plus **Calendar**, **Code**, **Audio** and **Archives** (`mime.DefaultRoles()`) — and the bundles name the modern canonical spellings, `application/xml` and `video/matroska` rather than `text/xml` and `video/x-matroska`; `mime.DB.Canonical` adapts the key to the running system's aliases, so a box where the old spelling is still canonical matches too. The receipt's headline type for the browser bundle is `x-scheme-handler/https` (`RoleDef.Headline`), not the row's first type.
 
 ### 5.5 `internal/ui`
 ```go

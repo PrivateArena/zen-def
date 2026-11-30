@@ -4,6 +4,12 @@
 **Project root:** `/media/jang/home/Deve/zen-def` (currently empty — greenfield, no existing code to conform to)
 **Deliverable of this document:** a blueprint executable by an agent with no memory of this session.
 
+> **Historical.** This is the archived v1 plan; the shipped code supersedes it in
+> detail (see `ARCHITECTURE_PLAN_zen-def-default-applications.md` and, above
+> both, the code and `PROJECT_OVERVIEW.md`). One claim below was simply wrong
+> as measured: the `<?xml` sniff branch answers `application/xml` — `text/xml`
+> is only its alias — and is stated correctly with the rest of the ladder.
+
 ---
 
 ## 1. Summary
@@ -417,7 +423,7 @@ func SniffFile(path string, maxRead int) (SniffResult, error)   // maxRead defau
 `SniffFile` ladder (deliberately a *tiny, documented* magic subset — we are not shipping libmagic):
 empty→`x-zerosize`; `%PDF-`→`application/pdf`; `PK\x03\x04`→`application/zip`; `\x7fELF`→`application/x-sharedlib`;
 `#!`→`text/x-shellscript`; `<NUL` or invalid UTF-8 in the window→`application/octet-stream`;
-`<?xml`→`text/xml`; otherwise→`text/plain` (`ResolvedByTextFallback`). Every branch is asserted against a
+`<?xml`→`application/xml` (`text/xml` is its alias, F30); otherwise→`text/plain` (`ResolvedByTextFallback`). Every branch is asserted against a
 `gio info`-recorded oracle table (see §8 "test-only oracle").
 
 **Done when** `TestGlobs2CaseFlag` (`X.C`→`text/x-c++src`, `x.c`→`text/x-csrc`), `TestGlobs2TieBreak`
