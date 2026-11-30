@@ -502,26 +502,33 @@ func (m *Model) roleCurrent(r mime.Role) string {
 // ChooseRole puts the strip on one role (clicking the active role again clears
 // it) and moves the type selection to the role's first type so the detail pane
 // explains what is about to happen.
+//
+// The search text is deliberately untouched: a role is a filter on the list
+// (see resolveRoleQuery), and writing the first type into the model's query —
+// as the first pass did — drew one row of a bundle that promises several, or no
+// row at all when that first type has no glob in the database. The editor also
+// owns the visible text, so the list would have been filtered by words nobody
+// typed.
 func (m *Model) ChooseRole(r mime.Role) {
 	if m.roleIs(r) {
 		m.ClearRole()
 		return
 	}
-	m.role = r
-	types := mime.RoleTypes(r)
-	if len(types) == 0 {
-		return
+	if len(mime.RoleTypes(r)) == 0 {
+		return // an empty role: the strip stays off rather than on nothing
 	}
-	m.SetQuery(string(types[0]))
-	if i := indexOfRow(m.rows, types[0]); i >= 0 {
+	m.role = r
+	m.recalc()
+	if i := indexOfRow(m.rows, m.roleTypes()[0]); i >= 0 {
 		m.Select(i)
 	}
 	m.status = StatusLine{Kind: StatusInfo, Text: m.roleSentence()}
 }
 
-// ClearRole takes the strip off.
+// ClearRole takes the strip off, which puts the whole universe back in the list.
 func (m *Model) ClearRole() {
 	m.role = ""
+	m.recalc()
 	m.Replan()
 	m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
 }

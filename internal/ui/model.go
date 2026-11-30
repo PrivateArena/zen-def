@@ -464,6 +464,9 @@ type queryResult struct {
 	entries   []mime.Entry
 	foundType mime.Type
 	foundBy   string
+	// keepOrder says the entries are already in the order that matters (a
+	// role bundle's assignment order) and must not be re-sorted.
+	keepOrder bool
 }
 
 // rowsFor decorates a resolved query. foundType is carried in the argument
@@ -477,10 +480,15 @@ func (m *Model) rowsFor(qr queryResult) []Row {
 		}
 		rows = append(rows, r)
 	}
-	// Customised first, everything else in the order Search/All produced.
-	sort.SliceStable(rows, func(i, j int) bool {
-		return rows[i].Customised && !rows[j].Customised
-	})
+	// Customised first, everything else in the order Search/All produced. A
+	// role bundle keeps its own order instead: the strip's list IS the write
+	// order, and pinning the customised rows to the top would put text/html
+	// above the scheme handlers the plan writes first.
+	if !qr.keepOrder {
+		sort.SliceStable(rows, func(i, j int) bool {
+			return rows[i].Customised && !rows[j].Customised
+		})
+	}
 	return rows
 }
 
@@ -496,6 +504,10 @@ func (m *Model) rowsFor(qr queryResult) []Row {
 func (m *Model) resolveQuery(q string) queryResult {
 	var qr queryResult
 	q = strings.TrimSpace(q)
+	// A Common-tasks role is a filter on the list, so it owns the universe.
+	if m.roleActive() {
+		return m.resolveRoleQuery(q)
+	}
 	if q == "" {
 		qr.entries = m.db.All()
 		return qr
@@ -532,6 +544,73 @@ func (m *Model) resolveQuery(q string) queryResult {
 	}
 	qr.entries = append(hits, extra...)
 	return qr
+}
+
+// -------------------------------------------------------- the role universe ---
+
+// roleUniverse is the active role's bundle as entries, in assignment order.
+// Types the MIME database has never heard of stay in: x-scheme-handler/term has
+// no glob and no comment, and a role member is assignable all the same — which
+// is exactly why filtering the database's answer was the wrong place for this.
+func (m *Model) roleUniverse() []mime.Entry {
+	ts := m.roleTypes()
+	out := make([]mime.Entry, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, m.entryFor(t))
+	}
+	return out
+}
+
+// entryFor is the universe entry of a type the caller already knows, spelled
+// the way the database would have spelled it.
+func (m *Model) entryFor(t mime.Type) mime.Entry {
+	return mime.Entry{Type: t, Display: m.displayType(t), Nickname: m.db.Nickname(t)}
+}
+
+// resolveRoleQuery is a query inside a role: the bundle is the universe and the
+// search text only narrows it, so the list always shows what the button has
+// promised to write — every type of the role, not the search hits of its first
+// one.
+//
+// A term that matches nothing in the bundle leaves the bundle visible. The
+// alternative is a role click that empties the pane to "no type selected"
+// while the status line still counts N types, and the search box — which the
+// editor owns, not the model (see searchBar) — would not even show the text
+// that hid them.
+func (m *Model) resolveRoleQuery(q string) queryResult {
+	bundle := m.roleUniverse()
+	qr := queryResult{entries: bundle, keepOrder: true}
+	if q == "" {
+		return qr
+	}
+	term := q
+	if isPathQuery(q) {
+		// A path is not a word to match, so it is resolved first and its type
+		// is what narrows the bundle; the "Detected from" marker lands on the
+		// row when that type is part of the role, and is dropped when not.
+		if t, by, err := m.db.FromPath(m.expandPath(q)); err == nil {
+			term, qr.foundType, qr.foundBy = string(t), t, byName(by)
+		}
+	}
+	if kept := m.narrow(bundle, term); len(kept) > 0 {
+		qr.entries = kept
+	}
+	return qr
+}
+
+// narrow keeps the entries one term can describe. A role holds five types at
+// most, so a substring scan beats the database's token index here and survives
+// a term the index splits into tokens, like "xhtml".
+func (m *Model) narrow(es []mime.Entry, q string) []mime.Entry {
+	lq := strings.ToLower(q)
+	var out []mime.Entry
+	for _, e := range es {
+		hay := strings.ToLower(string(e.Type) + " " + e.Nickname + " " + m.db.Description(e.Type))
+		if strings.Contains(hay, lq) {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // appsMatching is the desktop id / Exec basename half of the search.
