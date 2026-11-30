@@ -1,1 +1,6 @@
 .bash_history
+
+# zen-run: the runner builds `zen-def.new` here, then renames it into bin/
+# (that is why the target is never written in place — a running binary cannot
+# be rewritten: ETXTBSY). A failed build leaves the .new behind.
+/*.new
