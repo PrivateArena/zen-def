@@ -320,7 +320,8 @@ tree never picks up, or writes, your real settings.
 * **No subprocesses.** Nothing in the program runs `gio`, `xdg-mime`, `zenity`
   or a file manager; `os/exec` appears only in `_test.go`, and `./check-gates.sh`
   enforces it alias-aware, not by literal grep (`make gates`). The path chooser
-  is its own directory browser.
+  is its own directory browser — a modal of its own, which any field can open
+  by naming itself in `browseTargets`.
 * **No system-directory writes.** Everything lands in `$XDG_CONFIG_HOME` and
   `$XDG_DATA_HOME`. Editing a system entry writes a *copy* into your own
   applications directory, which is the standard override, and says so.

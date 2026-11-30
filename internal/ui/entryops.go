@@ -39,9 +39,14 @@ type Wizard struct {
 	EditExisting  bool   // Q2's default: keep the hand-made file, edit it
 
 	// The name-and-icon step.
-	Name        string
-	Icon        string   // the Icon= value we will write ("" = no icon)
-	IconMode    string   // "guess" · "theme" · "none"
+	Name string
+	// Icon is the Icon= value we will write ("" = no icon). IconMode says how it
+	// was arrived at: "guess" is the untouched automatic choice, "file" an
+	// absolute path the user chose (a candidate row or the browser), "theme" a
+	// name they typed, "none" the letter badge. Only "guess" is ever overwritten
+	// when the binary changes: a choice the user made survives (F13).
+	Icon        string
+	IconMode    string
 	IconGuesses []string // GuessIcon candidates (F13): files first, theme name last
 	IconNote    string
 
@@ -57,13 +62,6 @@ type Wizard struct {
 	Plan       *mimeapps.Plan
 	PlanText   string
 	Err        string
-
-	// The path browser (F17): our own os.ReadDir chooser, no subprocess, so
-	// the directory and the history are model state a test can set.
-	BrowseDir     string
-	BrowseHist    []string
-	BrowseProblem string
-	Browsing      bool
 }
 
 // planWarnings is the open plan's warning list, for the dialog.
@@ -92,8 +90,18 @@ func (m *Model) BeginWizard() {
 // WizardData is the open wizard, nil when it is closed.
 func (m *Model) WizardData() *Wizard { return m.wizard }
 
+// wizardBinary is step 1's answer ("" when the wizard is closed): the field the
+// program chooser starts from, and the icon chooser's fallback.
+func (m *Model) wizardBinary() string {
+	if w := m.wizard; w != nil {
+		return w.Binary
+	}
+	return ""
+}
+
 // WizardCancel closes the dialog. Nothing was written.
 func (m *Model) WizardCancel() {
+	m.BrowseClose()
 	m.wizard, m.plan, m.planSet, m.planKind = nil, nil, false, planNone
 	m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
 }
@@ -256,8 +264,8 @@ func (m *Model) wizardRefresh() {
 // icon guesses and the guessed roles.
 func (m *Model) WizardSetBinary(p string) {
 	w := m.wizard
-	if w == nil {
-		return
+	if w == nil || m.BrowseIsOpen() {
+		return // the chooser is a modal over this field
 	}
 	w.Binary = strings.TrimSpace(p)
 	w.BinaryOK, w.BinaryProblem = m.checkBinary(w.Binary)
@@ -469,8 +477,8 @@ func (m *Model) guessedIcon(cands []string) string {
 // WizardSetID is the id field. Typing it stops the automatic suggestion.
 func (m *Model) WizardSetID(id string) {
 	w := m.wizard
-	if w == nil {
-		return
+	if w == nil || m.BrowseIsOpen() {
+		return // the chooser is a modal over this field
 	}
 	w.ID, w.IDEdited = strings.TrimSpace(id), true
 	if err := m.validateID(w.ID); err != nil {
@@ -496,30 +504,74 @@ func (m *Model) WizardSetID(id string) {
 
 // WizardSetName is the name field.
 func (m *Model) WizardSetName(s string) {
-	if m.wizard != nil {
-		m.wizard.Name = s
+	if m.wizard == nil || m.BrowseIsOpen() {
+		return // the chooser is a modal over this field
+	}
+	m.wizard.Name = s
+}
+
+// WizardSetIcon is the ONE way an icon value changes: typed in step 2's field,
+// clicked in the candidate list, or picked in the path chooser. What the value
+// IS — an icon file or a theme name — is `iconModeFor`'s answer, so no caller
+// has to know the rule and none can get it wrong.
+func (m *Model) WizardSetIcon(value string) {
+	w := m.wizard
+	if w == nil || m.BrowseIsOpen() {
+		return // the chooser is a modal above this field
+	}
+	w.Icon = strings.TrimSpace(value)
+	if w.Icon == "" {
+		// An emptied field is "no icon" by any other name, so the checkbox, the
+		// note and the plan all say the same thing.
+		w.IconMode, w.IconNote = "none", "no icon: the app gets a letter badge"
+		return
+	}
+	w.IconMode = iconModeFor(w.Icon)
+	if w.IconMode == "theme" {
+		w.IconNote = "theme name: zen-def writes Icon=" + w.Icon + " and does not resolve it"
+	} else {
+		w.IconNote = "icon file: zen-def writes Icon=" + w.Icon + " as it stands"
 	}
 }
 
-// WizardPickIcon chooses one of the GuessIcon thumbnails, a typed theme name,
-// or "no icon" (mode: "guess" · "theme" · "none").
-func (m *Model) WizardPickIcon(mode, value string) {
+// WizardPickIconGuess is a click on one of step 2's candidate rows, named by
+// its INDEX: the row that was clicked becomes the icon. Every row used to
+// select candidate #1, which made the highlight look dead and every other icon
+// unreachable.
+func (m *Model) WizardPickIconGuess(i int) {
 	w := m.wizard
-	if w == nil {
+	if w == nil || i < 0 || i >= len(w.IconGuesses) {
 		return
 	}
-	w.IconMode, w.Icon = mode, strings.TrimSpace(value)
-	switch mode {
-	case "none":
-		w.Icon, w.IconNote = "", "no icon: the app gets a letter badge"
-	case "theme":
-		w.IconNote = "theme name: zen-def writes Icon=" + w.Icon + " and does not resolve it"
-	case "guess":
-		w.IconNote = ""
-		if len(w.IconGuesses) > 0 {
-			w.Icon = m.guessedIcon(w.IconGuesses)
-		}
+	m.WizardSetIcon(w.IconGuesses[i])
+}
+
+// WizardNoIcon is step 2's checkbox: on takes the icon away, off puts the
+// automatic guess back (and says so when there is nothing to guess).
+func (m *Model) WizardNoIcon(on bool) {
+	w := m.wizard
+	if w == nil || m.BrowseIsOpen() {
+		return
 	}
+	if on {
+		w.Icon, w.IconMode = "", "none"
+		w.IconNote = "no icon: the app gets a letter badge"
+		return
+	}
+	// Back to the automatic choice: the state step 1 left behind, note included,
+	// and still a "guess", so editing the binary may improve it.
+	w.IconMode, w.IconNote = "guess", ""
+	w.Icon = m.guessedIcon(w.IconGuesses)
+}
+
+// iconModeFor is what one icon value IS: an absolute path names a file, and
+// anything else names a theme icon. GuessIcon's last candidate — the bare
+// program name — is therefore a theme name, which is exactly what it offers.
+func iconModeFor(value string) string {
+	if filepath.IsAbs(strings.TrimSpace(value)) {
+		return "file"
+	}
+	return "theme"
 }
 
 // WizardToggleRole ticks one of step 3's role checkboxes.
@@ -536,7 +588,7 @@ func (m *Model) WizardToggleRole(r mime.Role, on bool) {
 
 // WizardSetOtherTypes is step 3's free-text field.
 func (m *Model) WizardSetOtherTypes(s string) {
-	if m.wizard != nil {
+	if m.wizard != nil && !m.BrowseIsOpen() {
 		m.wizard.OtherTypes = s
 	}
 }
@@ -1067,7 +1119,8 @@ func (m *Model) WizardApply() error {
 		m.status = StatusLine{Kind: StatusError, Text: err.Error()}
 		return err
 	}
-	m.wizard = nil // the dialog goes away whether or not the write works
+	m.BrowseClose() // and the chooser that may be sitting on top of it
+	m.wizard = nil  // the dialog goes away whether or not the write works
 	return m.applyPlan(w.Plan)
 }
 

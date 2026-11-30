@@ -247,6 +247,10 @@ type Model struct {
 	wizard *Wizard  // the register-an-app dialog, nil when closed
 	editor *Editor  // the Edit entry dialog, nil when closed
 	remove *Removal // the Remove local entry dialog, nil when closed
+	// browser is the path chooser (F17) sitting above whichever dialog opened
+	// it, nil when none is open. It belongs to the Model, not to a dialog, so
+	// every field in the app can ask for a path.
+	browser *Browser
 
 	// set is zen-def's OWN settings — text size, wheel speed, theme — and the
 	// file a change is written back to. setNotes is what the load has to say

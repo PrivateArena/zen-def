@@ -24,15 +24,15 @@ func TestPropagateReachesEveryWidget(t *testing.T) {
 	u := &UI{m: f.model(t), icons: newIconCache(), wiz: newWizardDialog()}
 	u.propagate(palNamed(config.ThemeCobalt2), defaultDensity())
 	for name, got := range map[string]pal{
-		"the frame itself":     u.pal,
-		"the icon cache":       u.icons.pal,
-		"the types tab":        u.types.pal,
-		"the apps tab":         u.apps.pal,
-		"the preview":          u.prev.pal,
-		"the wizard":           u.wiz.pal,
-		"the wizard's browser": u.wiz.browser.pal,
-		"the editor":           u.edit.pal,
-		"the remove dialog":    u.rem.pal,
+		"the frame itself":  u.pal,
+		"the icon cache":    u.icons.pal,
+		"the types tab":     u.types.pal,
+		"the apps tab":      u.apps.pal,
+		"the preview":       u.prev.pal,
+		"the wizard":        u.wiz.pal,
+		"the path chooser":  u.chooser.pal,
+		"the editor":        u.edit.pal,
+		"the remove dialog": u.rem.pal,
 	} {
 		if got != cobaltPal {
 			t.Errorf("%s did not get the palette the frame was given", name)

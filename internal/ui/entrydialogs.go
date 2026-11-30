@@ -82,12 +82,13 @@ type wizardDialog struct {
 	other     widget.Editor
 	otherShow string
 
-	browse    widget.Clickable
-	back      widget.Clickable
-	next      widget.Clickable
-	cancel    widget.Clickable
-	confirm   widget.Clickable
-	patchIcon []widget.Clickable
+	browse     widget.Clickable
+	browseIcon widget.Clickable
+	back       widget.Clickable
+	next       widget.Clickable
+	cancel     widget.Clickable
+	confirm    widget.Clickable
+	patchIcon  []widget.Clickable
 
 	addAssoc   widget.Bool
 	xfce       widget.Bool
@@ -96,9 +97,8 @@ type wizardDialog struct {
 	noIcon     widget.Bool // one persistent widget: a per-frame Bool drops the release (MED 7)
 	roles      map[mime.Role]*widget.Bool
 
-	scroll  widget.List
-	wheel   scroller
-	browser pathBrowser
+	scroll widget.List
+	wheel  scroller
 	// pal is the frame's colour set, handed over once per theme change.
 	pal pal
 }
@@ -134,7 +134,10 @@ func (w *wizardDialog) Layout(gtx layout.Context, th *material.Theme, m *Model, 
 		return layout.Dimensions{}
 	}
 	if w.browse.Clicked(gtx) {
-		m.BrowseOpen()
+		m.BrowseOpen(browseBinary)
+	}
+	if w.browseIcon.Clicked(gtx) {
+		m.BrowseOpen(browseIcon)
 	}
 
 	maxW := gtx.Dp(unit.Dp(720))
@@ -181,6 +184,10 @@ func (w *wizardDialog) content(gtx layout.Context, th *material.Theme, m *Model,
 		// scrolls, so the footer below is always on screen.
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Max.Y = min(gtx.Constraints.Max.Y, gtx.Dp(unit.Dp(340)))
+			// The rows fill the card, so the scrollbar sticks to its right edge
+			// instead of to the end of the widest line: a material List sizes
+			// itself to its children and anchors the bar at THAT width.
+			gtx.Constraints.Min.X = gtx.Constraints.Max.X
 			w.scroll.Axis = layout.Vertical
 			lst := material.List(th, &w.scroll)
 			return w.wheel.scroll(gtx, &w.scroll.List, len(ws), m.ScrollSpeed(), func(gtx layout.Context) layout.Dimensions {
@@ -219,19 +226,6 @@ func (w *wizardDialog) step1Widgets(gtx layout.Context, th *material.Theme, m *M
 			)
 		})
 	})
-	if dz.Browsing {
-		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-			return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return framed(th, func(gtx layout.Context) layout.Dimensions {
-					gtx.Constraints.Min.Y = gtx.Dp(unit.Dp(220))
-					gtx.Constraints.Max.Y = gtx.Dp(unit.Dp(260))
-					return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return w.browser.Layout(gtx, th, m)
-					})
-				})(gtx)
-			})
-		})
-	}
 	if msg := dz.BinaryProblem; msg != "" {
 		ws = append(ws, noteW(th, w.pal.warn, msg))
 	} else if dz.BinaryOK {
@@ -270,7 +264,9 @@ func (w *wizardDialog) step1Widgets(gtx layout.Context, th *material.Theme, m *M
 	return ws
 }
 
-// step2 is the name and the icon chooser.
+// step2 is the name and the icon chooser. The icon has three ways in: a
+// candidate row, the field (a theme name or a path, typed or browsed), and
+// "no icon".
 func (w *wizardDialog) step2(gtx layout.Context, th *material.Theme, m *Model, icons *iconCache) []layout.Widget {
 	dz := m.WizardData()
 	var ws []layout.Widget
@@ -304,8 +300,7 @@ func (w *wizardDialog) step2(gtx layout.Context, th *material.Theme, m *Model, i
 				return w.iconRow(gtx, th, icons, cand, dz.Icon == cand)
 			})
 			if clicked {
-				m.WizardPickIcon("guess", cand)
-				w.iconShow = ""
+				m.WizardPickIconGuess(i)
 			}
 			return dims
 		})
@@ -313,14 +308,17 @@ func (w *wizardDialog) step2(gtx layout.Context, th *material.Theme, m *Model, i
 	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(fixedWidth(gtx.Dp(unit.Dp(70)), captionW(th, "theme name"))),
+				layout.Rigid(fixedWidth(gtx.Dp(unit.Dp(70)), captionW(th, "icon"))),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 					return framed(th, func(gtx layout.Context) layout.Dimensions {
 						return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return syncField(gtx, th, &w.icon, &w.iconShow, iconField(dz), "a theme icon name",
-								func(s string) { m.WizardPickIcon("theme", s) })
+							return syncField(gtx, th, &w.icon, &w.iconShow, dz.Icon, "a theme name or an absolute path",
+								func(s string) { m.WizardSetIcon(s) })
 						})
 					})(gtx)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, smallButton(th, &w.browseIcon, "Browse…"))
 				}),
 			)
 		})
@@ -330,13 +328,7 @@ func (w *wizardDialog) step2(gtx layout.Context, th *material.Theme, m *Model, i
 			// One persistent widget: a fresh widget.Bool per frame loses the
 			// press, so the release never arrives (MED 7).
 			return syncCheck(gtx, th, &w.noIcon, "no icon (a letter badge is drawn instead)", dz.IconMode == "none",
-				func(on bool) {
-					if on {
-						m.WizardPickIcon("none", "")
-					} else {
-						m.WizardPickIcon("guess", "")
-					}
-				})
+				func(on bool) { m.WizardNoIcon(on) })
 		})
 	})
 	if dz.IconNote != "" {
@@ -776,15 +768,6 @@ func (r *removeDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 }
 
 // ------------------------------------------------------------- shared bits ---
-
-// iconField is what the "theme name" box shows: the typed name, or "" when a
-// file candidate or "no icon" is selected (so the box never lies).
-func iconField(dz *Wizard) string {
-	if dz.IconMode == "theme" {
-		return dz.Icon
-	}
-	return ""
-}
 
 func dialogScrim(gtx layout.Context, p pal) {
 	st := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)

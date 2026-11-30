@@ -42,6 +42,9 @@ type UI struct {
 	wiz  *wizardDialog
 	edit editorDialog
 	rem  removeDialog
+	// chooser is the path picker (F17). It lives on the frame, not on a dialog,
+	// because any field may open it, and it draws above whatever is below it.
+	chooser pathBrowser
 
 	bannerClicks []widget.Clickable
 }
@@ -77,7 +80,7 @@ func (u *UI) propagate(p pal, d density) {
 	u.apps.pal, u.apps.dens = p, d
 	u.prev.pal = p
 	u.wiz.pal = p
-	u.wiz.browser.pal = p
+	u.chooser.pal = p
 	u.edit.pal = p
 	u.rem.pal = p
 }
@@ -162,7 +165,18 @@ func (u *UI) Layout(gtx layout.Context) layout.Dimensions {
 			return u.body(gtx)
 		}),
 		layout.Expanded(u.dialog),
+		// Second overlay: the path chooser sits above the dialog that asked for
+		// a path, and its scrim is what swallows the clicks behind it.
+		layout.Expanded(u.fileChooser),
 	)
+}
+
+// fileChooser is the second overlay layer: the path chooser, drawn over the
+// dialog that opened it. The widget decides whether there is anything to draw,
+// so that it also gets the frame where the chooser closed and can forget the
+// file that was highlighted in it.
+func (u *UI) fileChooser(gtx layout.Context) layout.Dimensions {
+	return u.chooser.Layout(gtx, u.th, u.m)
 }
 
 // body is the non-overlaid window: header, banners, tab, status.
