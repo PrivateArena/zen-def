@@ -191,7 +191,7 @@ func (u *UI) tabButton(t Tab, i int) layout.Widget {
 		b.Inset = layout.UniformInset(unit.Dp(8))
 		b.CornerRadius = unit.Dp(4)
 		if u.m.Tab() != t {
-			b.Background = mix(u.pal.bg, u.pal.fg, 0.10)
+			b.Background = u.pal.stillTab()
 			b.Color = u.pal.faded(0.15) // readable as "inactive", not as "disabled"
 		}
 		if i == 1 {
@@ -258,7 +258,7 @@ func (u *UI) banners(gtx layout.Context) layout.Dimensions {
 			return layout.UniformInset(unit.Dp(4)).Layout(gtx, l.Layout)
 		})
 	}
-	bg := mix(u.pal.bg, u.pal.warn, 0.06)
+	bg := u.pal.warnStrip()
 	return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		macro := op.Record(gtx.Ops)
 		dims := flexAll(gtx, layout.Vertical, ws)
@@ -286,8 +286,10 @@ func (u *UI) dialog(gtx layout.Context) layout.Dimensions {
 	return layout.Dimensions{}
 }
 
-// bannerAction is the verb on a note — F19's [Rebuild desktop database], which
-// is the SAME model call as the Applications tab's button. The click areas are
+// bannerAction is the verb on a note — F19's [Rebuild desktop database],
+// painted from Banner.Action's Label() and dispatched by its ActionKind: the
+// SAME handler the Applications tab's button calls, because both name
+// ActionRebuild, not because two strings happen to agree. The click areas are
 // indexed by banner position so two notes with actions never share a widget.
 func (u *UI) bannerAction(i int, b Banner) layout.Widget {
 	if b.Action == "" {
@@ -299,7 +301,7 @@ func (u *UI) bannerAction(i int, b Banner) layout.Widget {
 	c := &u.bannerClicks[i]
 	return func(gtx layout.Context) layout.Dimensions {
 		clicked := c.Clicked(gtx)
-		btn := material.Button(u.th, c, b.Action)
+		btn := material.Button(u.th, c, b.Action.Label())
 		btn.TextSize = unit.Sp(10)
 		btn.Inset = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(8), Right: unit.Dp(8)}
 		btn.CornerRadius = unit.Dp(4)

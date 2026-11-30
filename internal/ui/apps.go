@@ -59,7 +59,7 @@ func (a *appsTab) handleEvents(gtx layout.Context, m *Model) {
 		m.RevealPath()
 	}
 	if a.rebuild.Clicked(gtx) {
-		_ = m.BannerAction("Rebuild desktop database")
+		_ = m.BannerAction(ActionRebuild)
 	}
 	if a.register.Clicked(gtx) {
 		m.BeginWizard()
@@ -138,7 +138,7 @@ func (a *appsTab) button(th *material.Theme, c *widget.Clickable, label string, 
 		b.Inset = layout.UniformInset(unit.Dp(8))
 		b.CornerRadius = unit.Dp(4)
 		if !enabled {
-			b.Background = mix(a.pal.bg, a.pal.fg, 0.08)
+			b.Background = a.pal.deadButton()
 			b.Color = a.pal.faded(0.6)
 		}
 		return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, b.Layout)
@@ -151,7 +151,7 @@ func (a *appsTab) listCol(gtx layout.Context, th *material.Theme, m *Model, icon
 	rows := m.AppRows()
 	a.list.Axis = layout.Vertical
 	inset := gtx.Dp(unit.Dp(8))
-	wide := shareWidth(gtx.Constraints.Max.X-2*inset, gtx.Dp(unit.Dp(listMin)))
+	wide := shareWidth(gtx.Constraints.Max.X-2*inset, gtx.Dp(unit.Dp(dens.listMinDp)))
 	return layout.Inset{Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = wide
 		gtx.Constraints.Max.X = wide
@@ -171,13 +171,13 @@ func (a *appsTab) row(gtx layout.Context, th *material.Theme, m *Model, icons *i
 	return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		bg := a.pal.bg
 		if sel {
-			bg = mix(bg, a.pal.contrastBg, 0.12)
+			bg = a.pal.selRow()
 		}
 		macro := op.Record(gtx.Ops)
 		dims := layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return icons.icon(gtx, th, m, r.ID, gtx.Dp(unit.Dp(iconRow)))
+					return icons.icon(gtx, th, m, r.ID, gtx.Dp(unit.Dp(dens.iconRowPx)))
 				})
 			}),
 			layout.Flexed(1.2, func(gtx layout.Context) layout.Dimensions {
@@ -185,7 +185,7 @@ func (a *appsTab) row(gtx layout.Context, th *material.Theme, m *Model, icons *i
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							l := material.Body1(th, r.Name)
-							l.TextSize = unit.Sp(rowFontSize)
+							l.TextSize = unit.Sp(dens.rowFontSp)
 							return l.Layout(gtx)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {

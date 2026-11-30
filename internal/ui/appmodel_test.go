@@ -365,7 +365,103 @@ func TestWizardXfceCheckboxOnlyOnXfce(t *testing.T) {
 	}
 }
 
+// ------------------------------------------------------------- the wizard ---
+
+// TestWizardStepTableOwnsTheCount pins the one table: the "of N" caption is
+// the table's length, every step has a title AND a hint (so adding a row
+// cannot forget either sentence), and the caption is built by the model.
+func TestWizardStepTableOwnsTheCount(t *testing.T) {
+	if len(wizardSteps) < 1 {
+		t.Fatal("the wizard has no steps")
+	}
+	want := "of " + itoa(len(wizardSteps))
+	for i := range wizardSteps {
+		st, ok := wizardStepAt(i + 1)
+		if !ok {
+			t.Fatalf("step %d of %d is not reachable", i+1, len(wizardSteps))
+		}
+		if st.title == "" {
+			t.Errorf("step %d (%s) has no title", i+1, st.id)
+		}
+		if st.hint == "" {
+			t.Errorf("step %d (%s) has no hint", i+1, st.id)
+		}
+		if st.id == "" {
+			t.Errorf("step %d has no identity", i+1)
+		}
+		head := (&Model{}).WizardStepHeading(i + 1)
+		if !strings.Contains(head, want) {
+			t.Errorf("heading %q does not say %q (the count is the table's length)", head, want)
+		}
+		if !strings.HasSuffix(head, st.title) {
+			t.Errorf("heading %q does not end in the step's title %q", head, st.title)
+		}
+		if got := (&Model{}).WizardStepHint(i + 1); got != st.hint {
+			t.Errorf("step %d hint = %q, want the table's", i+1, got)
+		}
+	}
+	// The preview step is the last one and the only one without a validator:
+	// Next never leaves it, Confirm applies.
+	last := wizardSteps[len(wizardSteps)-1]
+	if last.id != stepPreview || last.validate != nil {
+		t.Errorf("the last row is %q (validate=%v), want the preview step", last.id, last.validate != nil)
+	}
+	if !wizardStepIsPreview(len(wizardSteps)) || wizardStepIsPreview(len(wizardSteps)-1) {
+		t.Error("wizardStepIsPreview disagrees with the table's last row")
+	}
+}
+
 // ------------------------------------------------------------- role strip ---
+
+// TestRoleChipCaptionIsDecidedByTheModel pins pattern #8 for the strip: the
+// chip prints RoleEntry.Caption and the Model picks the word. The four states
+// are the whole decision, and the wording is the one the chip printed before
+// the caption moved out of types.go.
+func TestRoleChipCaptionIsDecidedByTheModel(t *testing.T) {
+	roleEntry := func(m *Model, r mime.Role) RoleEntry {
+		for _, e := range m.Roles() {
+			if e.Role == r {
+				return e
+			}
+		}
+		t.Fatalf("role %s is not in the strip", r)
+		return RoleEntry{}
+	}
+	// Fully covered: one app is the explicit default for EVERY type of the
+	// bundle, and the caption shortens its id (m0) to the app name.
+	f := newFixture(t)
+	f.registry("[Default Applications]\ntext/plain=org.kde.kate.desktop\n")
+	m := f.model(t)
+	if got := roleEntry(m, mime.RoleTextEditor).Caption; got != "kate" {
+		t.Errorf("fully covered caption = %q, want the shortened app name \"kate\"", got)
+	}
+	// Nothing set: the empty bundle says so.
+	if got := roleEntry(m, mime.RoleTerminal).Caption; got != "not set" {
+		t.Errorf("unset caption = %q, want \"not set\"", got)
+	}
+	// Partially covered: SOME types have a default but no single app covers
+	// the bundle — "mixed", not "not set" (RoleEntry's own distinction).
+	f2 := newFixture(t)
+	f2.registry("[Default Applications]\ntext/html=firefox.desktop\n")
+	m2 := f2.model(t)
+	if got := roleEntry(m2, mime.RoleWebBrowser).Caption; got != "mixed" {
+		t.Errorf("partial caption = %q, want \"mixed\"", got)
+	}
+	// Active: the clicked role invites the second click that clears it.
+	m2.ChooseRole(mime.RoleTerminal)
+	if got := roleEntry(m2, mime.RoleTerminal).Caption; got != "click to clear" {
+		t.Errorf("active caption = %q, want \"click to clear\"", got)
+	}
+	// A fully covered role keeps showing the app even when active: the name
+	// answers "who is it", the clear hint only matters when it has no answer.
+	f3 := newFixture(t)
+	f3.registry("[Default Applications]\ntext/plain=org.kde.kate.desktop\n")
+	m3 := f3.model(t)
+	m3.ChooseRole(mime.RoleTextEditor)
+	if got := roleEntry(m3, mime.RoleTextEditor).Caption; got != "kate" {
+		t.Errorf("active-and-covered caption = %q, want \"kate\"", got)
+	}
+}
 
 func TestRoleStripPlansEveryTypeInOnePreview(t *testing.T) {
 	f := newFixture(t)
@@ -690,7 +786,99 @@ func TestRemoveRefusesASystemEntry(t *testing.T) {
 	}
 }
 
+// TestRoleSchemeTypesAreSeededByTheRoleTable is task 8(a): the shipped
+// Terminal row bundles x-scheme-handler/term, so that type gets its row from
+// the ROLE TABLE — no second list in internal/mime — and it is not the
+// "not in the system database" warning's subject.
+func TestRoleSchemeTypesAreSeededByTheRoleTable(t *testing.T) {
+	f := newFixture(t)
+	m := f.model(t)
+	// The fixture's shared-mime-info excerpt and .desktop catalog name no
+	// x-scheme-handler/term: the only way it is known is the role bundle.
+	if got := m.db.Status("x-scheme-handler/term"); got == mime.UnknownToSystem {
+		t.Errorf("status of the role-bundled scheme = %v, want it seeded from the role table", got)
+	}
+	if got := m.db.Status("x-scheme-handler/term"); got != mime.SchemeOnly {
+		t.Errorf("status of the role-bundled scheme = %v, want the seeded scheme status", got)
+	}
+	// And the wizard that ticks the Terminal role no longer warns about it.
+	m.BeginWizard()
+	m.WizardSetBinary("/usr/bin/miniapp")
+	if err := m.WizardNext(); err != nil {
+		t.Fatal(err)
+	}
+	m.WizardSetName("Term Handler")
+	m.WizardToggleRole(mime.RoleTerminal, true)
+	if err := m.WizardNext(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WizardNext(); err != nil {
+		t.Fatal(err)
+	}
+	w := m.WizardData()
+	if w.Plan == nil {
+		t.Fatalf("no plan: %s", w.Err)
+	}
+	for _, wn := range w.Plan.Warnings {
+		if wn.Code == mimeapps.WarnNotInDB && strings.Contains(wn.Msg, "x-scheme-handler/term") {
+			t.Errorf("the plan warns about the role's own scheme handler: %s", wn.Msg)
+		}
+	}
+	if note := m.WizardTypeNote(); strings.Contains(note, "x-scheme-handler/term") {
+		t.Errorf("the wizard's type note names the role's own scheme: %q", note)
+	}
+}
+
 // --------------------------------------------------------- desktop database ---
+
+// TestBannerAndAppsButtonShareOneHandlerKey pins F19's wiring: the banner and
+// the Applications-tab button name the SAME handler KEY, and the key is not
+// the printed text — rewording Label() cannot break the dispatch, which is
+// what the old string equality silently allowed.
+func TestBannerAndAppsButtonShareOneHandlerKey(t *testing.T) {
+	f := newFixture(t)
+	apps := filepath.Join(f.root, "home", "user", ".local", "share", "applications")
+	if err := os.MkdirAll(apps, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(apps, "dropped.desktop"),
+		[]byte("[Desktop Entry]\nType=Application\nName=Dropped\nExec=/usr/bin/miniapp %F\nMimeType=application/x-dropped;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := f.model(t)
+
+	var act ActionKind
+	for _, b := range m.Banners() {
+		if b.Action != "" {
+			act = b.Action
+		}
+	}
+	if act != ActionRebuild {
+		t.Fatalf("the stale-cache banner carries action %q, want ActionRebuild", act)
+	}
+	// The key routes; the label is paint. A key that equals its label IS the
+	// string-equality bug this replaced.
+	if act == ActionKind(act.Label()) {
+		t.Errorf("the action key is its display text again (%q): rewording the label would break the handler", act)
+	}
+	// The banner path: the frame prints Label() and calls BannerAction(key).
+	if err := m.BannerAction(act); err != nil {
+		t.Fatalf("banner action: %v", err)
+	}
+	if m.Plan() == nil {
+		t.Fatal("the banner key did not reach the rebuild handler")
+	}
+	m.CancelPlan()
+	// The Applications-tab path: apps.go calls BannerAction(ActionRebuild) —
+	// the same constant, so the same handler.
+	if err := m.BannerAction(ActionRebuild); err != nil {
+		t.Fatalf("apps-tab action: %v", err)
+	}
+	p := m.Plan()
+	if p == nil || len(p.Writes) != 1 || filepath.Base(p.Writes[0].Path) != "mimeinfo.cache" {
+		t.Fatalf("the apps-tab key reached a different handler: %+v", p)
+	}
+}
 
 func TestStaleCacheEnablesTheRebuildAndTheBanner(t *testing.T) {
 	f := newFixture(t)
@@ -718,14 +906,14 @@ func TestStaleCacheEnablesTheRebuildAndTheBanner(t *testing.T) {
 	}
 	var withAction bool
 	for _, b := range m.Banners() {
-		if b.Action == "Rebuild desktop database" {
+		if b.Action == ActionRebuild {
 			withAction = true
 		}
 	}
 	if !withAction {
 		t.Errorf("no banner carries the Rebuild action: %+v", m.Banners())
 	}
-	if err := m.BannerAction("Rebuild desktop database"); err != nil {
+	if err := m.BannerAction(ActionRebuild); err != nil {
 		t.Fatal(err)
 	}
 	p := m.Plan()
@@ -746,7 +934,7 @@ func TestStaleCacheEnablesTheRebuildAndTheBanner(t *testing.T) {
 		t.Error("the cache is still stale after the rebuild")
 	}
 	for _, b := range m.Banners() {
-		if b.Action == "Rebuild desktop database" {
+		if b.Action == ActionRebuild {
 			t.Errorf("the banner is still asking for a rebuild: %q", b.Text)
 		}
 	}
@@ -781,7 +969,7 @@ func TestRootFixtureShowsEveryBadge(t *testing.T) {
 		switch {
 		case strings.Contains(b.Text, "xfce-mimeapps.list"):
 			sawShadow = true
-		case b.Action == "Rebuild desktop database":
+		case b.Action == ActionRebuild:
 			sawStale = true
 		}
 	}

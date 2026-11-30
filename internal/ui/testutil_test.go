@@ -158,9 +158,10 @@ func mustModel(t testing.TB, e xdg.Env) *Model {
 	}
 	t.Cleanup(m.Close)
 	m.Start(func() { woke.Add(1) })
-	// Drain until the three async deliveries are in. The cap of the channel is
-	// larger than the number of posts, so a post never blocks; this loop only
-	// waits for the goroutine to get there.
+	// Drain until every async delivery is in: the count is len(loaders), the
+	// same table Start() counts pending from (model.go). The cap of the
+	// channel is larger than the number of posts, so a post never blocks; this
+	// loop only waits for the goroutine to get there.
 	for i := 0; i < 2000 && m.Busy(); i++ {
 		m.Drain()
 		time.Sleep(time.Millisecond)

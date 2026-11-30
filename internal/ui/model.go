@@ -71,12 +71,36 @@ const (
 	BannerWarn
 )
 
+// ActionKind identifies a banner action HANDLER. It is a key, never the
+// printed text: the label comes from Label(), so rewording a button cannot
+// break the dispatch (BannerAction switches on the key, the widgets print
+// Label(), and the Applications-tab button calls BannerAction with the same
+// constant the banner carries).
+type ActionKind string
+
+const (
+	// ActionRebuild regenerates the user mimeinfo.cache (F19). It is the one
+	// action the banner offers, and the same verb the Applications tab's
+	// [Rebuild] button performs.
+	ActionRebuild ActionKind = "rebuild-desktop-database"
+)
+
+// Label is the button text for an action. Renaming a label here changes the
+// paint only — routing reads the ActionKind, not this string.
+func (a ActionKind) Label() string {
+	switch a {
+	case ActionRebuild:
+		return "Rebuild desktop database"
+	}
+	return string(a)
+}
+
 // Banner is one line of the banner area: a shadow file exists, the desktop
 // database is stale, shared-mime-info is missing, descriptions are loading.
 type Banner struct {
 	Kind   BannerKind
 	Text   string
-	Action string // optional verb, e.g. "Rebuild" (the button is phase 7's)
+	Action ActionKind // optional handler key ("" = no button); paint its Label()
 }
 
 // Row is one line of the Types list.
@@ -278,22 +302,21 @@ func NewModel(e xdg.Env) (*Model, error) {
 func (m *Model) Start(notify func()) {
 	m.notify = notify
 	m.busy = true
-	m.pending = 3
+	m.pending = len(loaders)
 	m.refreshBanners()
-	// Snapshot what the goroutine must not read later: the registry keys are
-	// model state, and model state belongs to the event goroutine.
-	keys := m.registryKeys()
-	go m.load(keys, m.gen)
+	// Snapshot what the goroutine must not read later: the registry keys and
+	// the role table are model state, and model state belongs to the event
+	// goroutine.
+	go m.load(m.loadSnapshotNow(), m.gen)
 }
 
 // reloadAsync restarts the async load after our own write made the in-flight one
 // stale. Separate from Start because it must not touch the status line: the
 // receipt the user is reading matters more than a spinner (§5.5).
 func (m *Model) reloadAsync() {
-	m.pending += 3
+	m.pending += len(loaders)
 	m.busy = true
-	keys := m.registryKeys()
-	go m.load(keys, m.gen)
+	go m.load(m.loadSnapshotNow(), m.gen)
 }
 
 // Close stops the async goroutine. Safe to call twice.
@@ -303,25 +326,62 @@ func (m *Model) Close() {
 	}
 }
 
+// loadSnapshot is what the async loaders may read: the event goroutine fills
+// it in before starting load(), which then touches no Model field at all.
+type loadSnapshot struct {
+	// keys are the registry's own keys, both sections (F23).
+	keys []mime.Type
+	// roleSchemes are the x-scheme-handler types the role table bundles
+	// (the roles are the SOURCE for those rows).
+	roleSchemes []mime.Type
+}
+
+// loader is one async delivery: what load() runs, and what pending counts.
+// The list below is the ONE owner of the number — Start, reloadAsync and the
+// test drain all read len(loaders), so adding a delivery is adding a row,
+// never hunting for a 3 that must become a 4.
+type loader struct {
+	name string
+	// run posts its own Msg and hands the next loader the app catalog it
+	// should see (the catalog loader produces it; a loader never reads Model
+	// fields, only the snapshot and what came before it).
+	run func(m *Model, snap loadSnapshot, gen int, apps []*desktop.App) []*desktop.App
+}
+
+// loaders are the async deliveries of load(), in their start order: icons
+// (its own goroutine inside desktop), the catalog, then the universe
+// re-seeded with the app types plus the streamed descriptions.
+var loaders = []loader{
+	{"icons", func(m *Model, _ loadSnapshot, gen int, apps []*desktop.App) []*desktop.App {
+		go func() {
+			ix := desktop.NewIconIndex(m.env)
+			ix.Wait()
+			m.post(Msg{Gen: gen, Kind: MsgIcons, Icons: ix})
+		}()
+		return apps
+	}},
+	{"apps", func(m *Model, _ loadSnapshot, gen int, _ []*desktop.App) []*desktop.App {
+		apps, arep := desktop.Catalog(m.env)
+		m.post(Msg{Gen: gen, Kind: MsgApps, Apps: apps, Report: arep})
+		return apps
+	}},
+	{"universe", func(m *Model, snap loadSnapshot, gen int, apps []*desktop.App) []*desktop.App {
+		db, mrep := mime.Load(m.env, extraFor(snap.keys, appTypesOf(apps), snap.roleSchemes))
+		if err := db.LoadDescriptions(); err != nil {
+			mrep.Notes = append(mrep.Notes, "descriptions incomplete: "+err.Error())
+		}
+		m.post(Msg{Gen: gen, Kind: MsgDB, DB: db, MRep: mrep})
+		return apps
+	}},
+}
+
 // load runs off the event goroutine and NEVER touches Model fields; it only
-// produces Msg values. Order: icons (its own goroutine inside desktop), then
-// the catalog, then the universe re-seeded with the app types plus the
-// streamed descriptions.
-func (m *Model) load(regKeys []mime.Type, gen int) {
-	go func() {
-		ix := desktop.NewIconIndex(m.env)
-		ix.Wait()
-		m.post(Msg{Gen: gen, Kind: MsgIcons, Icons: ix})
-	}()
-
-	apps, arep := desktop.Catalog(m.env)
-	m.post(Msg{Gen: gen, Kind: MsgApps, Apps: apps, Report: arep})
-
-	db, mrep := mime.Load(m.env, extraFor(regKeys, appTypesOf(apps)))
-	if err := db.LoadDescriptions(); err != nil {
-		mrep.Notes = append(mrep.Notes, "descriptions incomplete: "+err.Error())
+// produces Msg values, one per loader, in the table's order.
+func (m *Model) load(snap loadSnapshot, gen int) {
+	var apps []*desktop.App
+	for _, l := range loaders {
+		apps = l.run(m, snap, gen, apps)
 	}
-	m.post(Msg{Gen: gen, Kind: MsgDB, DB: db, MRep: mrep})
 }
 
 // post hands one delivery over, or gives up if the window is gone. The
@@ -425,7 +485,8 @@ func (m *Model) buildIndexes() {
 
 	ordered := append([]*desktop.App(nil), m.apps...)
 	sort.SliceStable(ordered, func(i, j int) bool {
-		oi, oj := originRank(ordered[i].Origin), originRank(ordered[j].Origin)
+		_, oi := provenance(ordered[i].Origin)
+		_, oj := provenance(ordered[j].Origin)
 		if oi != oj {
 			return oi < oj
 		}
@@ -452,15 +513,6 @@ func (m *Model) buildIndexes() {
 			m.claims[n] = append(m.claims[n], a.ID)
 		}
 	}
-}
-
-// originRank is the order a consumer consults the caches in: the user's own
-// applications directory beats every system one (plan §5.1 read order).
-func originRank(k xdg.LayerKind) int {
-	if k == xdg.LayerUserApps {
-		return 0
-	}
-	return 1
 }
 
 // ------------------------------------------------------------- the row list ---
@@ -683,7 +735,7 @@ func (m *Model) decorate(e mime.Entry) Row {
 	r := Row{Type: t, Display: string(e.Display), Nickname: e.Nickname, Description: m.db.Description(t)}
 	if val, ok := m.view.ExplicitDefault(t); ok {
 		r.Explicit = displayID(val)
-		r.OwnerBadge = ownerBadge(val.Owner.Kind)
+		r.OwnerBadge, _ = provenance(val.Owner.Kind)
 		r.OwnerPath = val.Owner.Path
 		r.Customised = true
 		r.Default = r.Explicit + " · " + r.OwnerBadge
@@ -714,20 +766,25 @@ func displayID(v mimeapps.Value) string {
 	return strings.Join(v.IDs, "; ")
 }
 
-// ownerBadge is the provenance word the row and the detail pane print. The
-// vocabulary is the plan's: explicit · user / shadow / system / defaults.
-func ownerBadge(k xdg.LayerKind) string {
+// provenance is the ONE mapping from a layer kind to how the UI speaks of it:
+// the word every badge and row prints (the Types tab, the Applications tab,
+// the detail pane) and the rank the caches are consulted in — the user's own
+// layer beats every system one (plan §5.1 read order). Adding a LayerKind
+// means adding ONE case here; the Applications row's Origin, the Types-tab
+// OwnerBadge and the buildIndexes rank all read this switch, so they can
+// never disagree about the same file.
+func provenance(k xdg.LayerKind) (word string, rank int) {
 	switch k {
 	case xdg.LayerShadowRegistry:
-		return "shadow"
-	case xdg.LayerUser:
-		return "user"
+		return "shadow", 1
+	case xdg.LayerUser, xdg.LayerUserApps:
+		return "user", 0
 	case xdg.LayerDefaults:
-		return "defaults"
-	case xdg.LayerConfigDirs, xdg.LayerDataApps, xdg.LayerLegacy:
-		return "system"
+		return "defaults", 1
+	case xdg.LayerConfigDirs, xdg.LayerLegacy, xdg.LayerDataApps, xdg.LayerSystemApps:
+		return "system", 1
 	}
-	return "other"
+	return "other", 1
 }
 
 // SetQuery replaces the search text and rebuilds the list.
@@ -829,7 +886,7 @@ func (m *Model) buildDetail(t mime.Type) *Detail {
 	}
 	if val, ok := m.view.ExplicitDefault(t); ok {
 		d.Explicit = displayID(val)
-		d.OwnerBadge = ownerBadge(val.Owner.Kind)
+		d.OwnerBadge, _ = provenance(val.Owner.Kind)
 		d.OwnerPath = val.Owner.Path
 		d.ExplicitName = m.nameOf(d.Explicit)
 		d.Header = fmt.Sprintf("Explicit default: %s (%s), from %s (%s).", d.Explicit, d.ExplicitName, d.OwnerPath, d.OwnerBadge)
@@ -1250,6 +1307,53 @@ func (m *Model) ShadowOption() string {
 	return ""
 }
 
+// AddAssocLabel is the [Added Associations] checkbox sentence. Both dialogs
+// that show the option — the plan preview and the wizard's preview step —
+// print THIS string, so the one sentence is written exactly once (pattern #8).
+func (m *Model) AddAssocLabel() string {
+	return "Also list the app in [Added Associations] (what a desktop does itself)"
+}
+
+// ShadowOptionLabel is the D16 checkbox sentence for the shadow file at path,
+// in the singular when the open plan writes one [Default Applications] line
+// there and in the plural when it writes several. It is the ONE spelling of
+// that sentence; ShadowCaption feeds it the path and the count the open plan
+// really has, and no dialog repeats the words.
+func (m *Model) ShadowOptionLabel(path string, plural bool) string {
+	noun := "this line"
+	if plural {
+		noun = "these lines"
+	}
+	return "Also write " + noun + " to " + path + " (it beats mimeapps.list for both consumers)"
+}
+
+// ShadowCaption is the checkbox sentence for whichever dialog is open: ""
+// when no shadow wins (the checkbox must not appear at all), otherwise
+// ShadowOptionLabel with the open plan's own line count.
+func (m *Model) ShadowCaption() string {
+	sh := m.ShadowOption()
+	if sh == "" {
+		return ""
+	}
+	return m.ShadowOptionLabel(sh, m.planShadowLines() > 1)
+}
+
+// planShadowLines is the number of [Default Applications] lines the OPEN plan
+// touches — the same lines the preview prints, which is what the checkbox
+// sentence counts. 0 when no plan is open.
+func (m *Model) planShadowLines() int {
+	if m.plan == nil {
+		return 0
+	}
+	seen := map[string]bool{}
+	for _, o := range m.plan.Ops {
+		if o.Group == mimeapps.SectionDefaults {
+			seen[o.Key] = true
+		}
+	}
+	return len(seen)
+}
+
 // AddAssocOn / AlsoShadowOn report the two plan options for the dialog.
 func (m *Model) AddAssocOn() bool   { return m.addAssoc }
 func (m *Model) AlsoShadowOn() bool { return m.alsoShadow }
@@ -1325,13 +1429,39 @@ func (m *Model) hints() mimeapps.Hints {
 	}
 }
 
-// extra seeds the MIME universe with what the registry alone can see.
+// extra seeds the MIME universe with what the registry alone can see, plus
+// the scheme handlers the role table bundles (see roleSchemeTypes).
 func (m *Model) extra() mime.Extra {
-	return extraFor(m.registryKeys(), nil)
+	return extraFor(m.registryKeys(), nil, m.roleSchemeTypes())
 }
 
-func extraFor(reg, apps []mime.Type) mime.Extra {
-	return mime.Extra{RegistryKeys: reg, AppTypes: apps}
+// loadSnapshotNow is the event-goroutine half of Start: the state the async
+// loaders may read, frozen so the goroutine never reaches into the Model.
+func (m *Model) loadSnapshotNow() loadSnapshot {
+	return loadSnapshot{keys: m.registryKeys(), roleSchemes: m.roleSchemeTypes()}
+}
+
+// roleSchemeTypes are the x-scheme-handler types the role table bundles.
+// THE ROLE TABLE IS THE SOURCE for these rows: a bundle names
+// x-scheme-handler/term, so a terminal is a thing this app can be told about,
+// whether or not shared-mime-info ever heard of it (F9) — and a
+// settings-defined x-scheme-handler/telegram row appears the same way. They
+// seed the universe the way builtinSchemes do, so they are never the
+// "not in the system database" warning's subject either.
+func (m *Model) roleSchemeTypes() []mime.Type {
+	var out []mime.Type
+	for _, d := range m.roleTable().Rows() {
+		for _, t := range d.Types {
+			if strings.HasPrefix(string(t), mime.SchemePrefix) {
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+func extraFor(reg, apps, roleSchemes []mime.Type) mime.Extra {
+	return mime.Extra{RegistryKeys: reg, AppTypes: apps, RoleSchemes: roleSchemes}
 }
 
 // registryKeys is every key of every layer, both sections (F23: a key that
@@ -1487,7 +1617,7 @@ func (m *Model) refreshBanners() {
 	// user cache names it. This is the one note with an action, and the action
 	// is the same code the Applications tab's button calls.
 	if note := m.CacheStaleReport(); note != "" {
-		out = append(out, Banner{Kind: BannerWarn, Text: note, Action: "Rebuild desktop database"})
+		out = append(out, Banner{Kind: BannerWarn, Text: note, Action: ActionRebuild})
 	}
 	if m.busy {
 		out = append(out, Banner{Kind: BannerNote, Text: "loading installed applications and descriptions…"})
@@ -1495,10 +1625,13 @@ func (m *Model) refreshBanners() {
 	m.banner = out
 }
 
-// BannerAction is the [Rebuild] verb on a note. It is a method, not a widget,
-// so the banner area and the Applications button cannot drift apart.
-func (m *Model) BannerAction(text string) error {
-	if text == "Rebuild desktop database" {
+// BannerAction runs the handler behind an action key. It dispatches on the
+// ActionKind, so the banner area and the Applications button — which both
+// name ActionRebuild — cannot drift apart even if the label is reworded.
+// It is a method, not a widget.
+func (m *Model) BannerAction(action ActionKind) error {
+	switch action {
+	case ActionRebuild:
 		return m.BeginRebuild()
 	}
 	return nil

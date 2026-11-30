@@ -15,7 +15,6 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
-	"zen-def/internal/desktop"
 	"zen-def/internal/mime"
 )
 
@@ -58,25 +57,14 @@ type typesTab struct {
 // moment a row moved.
 type roleKey struct{ r mime.Role }
 
-const (
-	iconRow     = 20 // dp, the row icon
-	iconDetail  = 24 // dp, the candidate icon
-	rowFontSize = 11
-	nickCol     = 110 // dp, the nickname column
+// The row icon, the candidate icon, the row font, the nickname column and
+// the list's share/minimum width are density values now (density.go): the
+// names live once, with the config key that will scale them.
 
-	// listShare is the percentage of the tab the type list gets, and listMin
-	// the narrowest it may be squeezed to. The width is decided here rather
-	// than by the rows because a Gio List returns the WIDEST child it laid
-	// out: an over-long row would otherwise push the detail pane out of the
-	// window entirely (see typeList).
-	listShare = 42
-	listMin   = 260 // dp
-)
-
-// shareWidth is listShare percent of px, never below the minimum and never
-// above what is there.
+// shareWidth is the list's share percent of px, never below the minimum and
+// never above what is there.
 func shareWidth(px, minpx int) int {
-	w := px * listShare / 100
+	w := px * dens.listSharePct / 100
 	if w < minpx && px > minpx {
 		w = minpx
 	}
@@ -208,9 +196,9 @@ func flexChildren(ws []layout.Widget) []layout.FlexChild {
 // before anything is clicked.
 func (t *typesTab) roleChip(gtx layout.Context, th *material.Theme, r RoleEntry, active bool) layout.Dimensions {
 	border := mix(th.Palette.Fg, th.Palette.Bg, 0.78)
-	bg := mix(th.Palette.Bg, th.Palette.Fg, 0.03)
+	bg := t.pal.quietChip()
 	if active {
-		bg = mix(th.Palette.Bg, th.Palette.ContrastBg, 0.25)
+		bg = t.pal.roleChipActive()
 		border = th.Palette.ContrastBg
 	}
 	return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(3), Right: unit.Dp(3)}.Layout(gtx,
@@ -254,8 +242,8 @@ func (t *typesTab) roleChip(gtx layout.Context, th *material.Theme, r RoleEntry,
 }
 
 // stripSignature names the state the measured widths belong to: the buttons,
-// their text (label, the app under it, and which caption the sub line prints)
-// and the two device ratios that turn a font size into pixels.
+// their text (the label and the caption the sub line prints, both decided in
+// rolesList) and the two device ratios that turn a font size into pixels.
 func stripSignature(roles []RoleEntry, met unit.Metric) string {
 	var b strings.Builder
 	b.WriteString(strconv.FormatFloat(float64(met.PxPerDp), 'g', -1, 32))
@@ -265,19 +253,10 @@ func stripSignature(roles []RoleEntry, met unit.Metric) string {
 		b.WriteByte(';')
 		b.WriteString(r.Label)
 		b.WriteByte(0)
-		b.WriteString(r.Current)
+		b.WriteString(r.Caption)
 		b.WriteString(itoa(len(r.Types)))
-		b.WriteByte(boolByte(r.Partial))
-		b.WriteByte(boolByte(r.Active))
 	}
 	return b.String()
-}
-
-func boolByte(b bool) byte {
-	if b {
-		return '1'
-	}
-	return '0'
 }
 
 // measureWidths lays every widget out once at unlimited width into a throwaway
@@ -299,15 +278,8 @@ func measureWidths(gtx layout.Context, ws []layout.Widget) []int {
 	return out
 }
 
-// m0 is the friendly form of a desktop id for a chip: no vendor prefix, no
-// ".desktop".
-func m0(id string) string {
-	s := strings.TrimSuffix(id, desktop.EntrySuffix)
-	if i := strings.LastIndex(s, "."); i >= 0 {
-		s = s[i+1:]
-	}
-	return s
-}
+// m0 lives in appmodel.go with the Caption it feeds: every printed string is
+// decided in the model, and the strip only paints it.
 
 // roleClick returns (creating on demand) the click area of one role button.
 func (t *typesTab) roleClick(r mime.Role) *widget.Clickable {
@@ -425,7 +397,7 @@ func (t *typesTab) typeList(gtx layout.Context, th *material.Theme, m *Model, ic
 	rows := m.Rows()
 	t.list.Axis = layout.Vertical
 	inset := gtx.Dp(unit.Dp(8))
-	wide := shareWidth(gtx.Constraints.Max.X-2*inset, gtx.Dp(unit.Dp(listMin)))
+	wide := shareWidth(gtx.Constraints.Max.X-2*inset, gtx.Dp(unit.Dp(dens.listMinDp)))
 	return layout.Inset{Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = wide
 		gtx.Constraints.Max.X = wide
@@ -446,27 +418,27 @@ func (t *typesTab) typeList(gtx layout.Context, th *material.Theme, m *Model, ic
 func (t *typesTab) row(gtx layout.Context, th *material.Theme, m *Model, icons *iconCache, r Row, sel bool) layout.Dimensions {
 	pad := layout.UniformInset(unit.Dp(4))
 	return pad.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		bg := th.Palette.Bg
+		bg := t.pal.surface()
 		if sel {
-			bg = mix(bg, th.Palette.ContrastBg, 0.12)
+			bg = t.pal.selRow()
 		}
 		macro := op.Record(gtx.Ops)
 		dims := layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return icons.icon(gtx, th, m, t.iconOf(r), gtx.Dp(unit.Dp(iconRow)))
+					return icons.icon(gtx, th, m, t.iconOf(r), gtx.Dp(unit.Dp(dens.iconRowPx)))
 				})
 			}),
-			layout.Rigid(fixedWidth(gtx.Dp(unit.Dp(nickCol)), material.Body2(th, r.Nickname).Layout)),
+			layout.Rigid(fixedWidth(gtx.Dp(unit.Dp(dens.nickColDp)), material.Body2(th, r.Nickname).Layout)),
 			layout.Flexed(1.1, func(gtx layout.Context) layout.Dimensions {
 				l := material.Body1(th, r.Display)
-				l.TextSize = unit.Sp(rowFontSize)
+				l.TextSize = unit.Sp(dens.rowFontSp)
 				l.Color = t.pal.faded(0.55)
 				return layout.UniformInset(unit.Dp(4)).Layout(gtx, l.Layout)
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				l := material.Body1(th, r.Default)
-				l.TextSize = unit.Sp(rowFontSize)
+				l.TextSize = unit.Sp(dens.rowFontSp)
 				l.Alignment = text.End
 				if r.Explicit == "" {
 					l.Color = t.pal.faded(0.45)
@@ -554,7 +526,7 @@ func (t *typesTab) detailPane(gtx layout.Context, th *material.Theme, m *Model, 
 				)
 			})
 			call := macro.Stop()
-			paintRect(gtx, dims.Size, mix(th.Palette.Bg, th.Palette.Fg, 0.05))
+			paintRect(gtx, dims.Size, t.pal.planBlock())
 			call.Add(gtx.Ops)
 			return dims
 		}),
@@ -623,7 +595,7 @@ func (t *typesTab) candidate(gtx layout.Context, th *material.Theme, m *Model, i
 				return layout.UniformInset(unit.Dp(4)).Layout(gtx, l.Layout)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return icons.icon(gtx, th, m, c.ID, gtx.Dp(unit.Dp(iconDetail)))
+				return icons.icon(gtx, th, m, c.ID, gtx.Dp(unit.Dp(dens.iconDetailPx)))
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -653,7 +625,7 @@ func (t *typesTab) candidate(gtx layout.Context, th *material.Theme, m *Model, i
 	})
 	call := macro.Stop()
 	if c.Picked {
-		paintRect(gtx, dims.Size, mix(th.Palette.Bg, th.Palette.ContrastBg, 0.10))
+		paintRect(gtx, dims.Size, t.pal.iconPlate())
 	}
 	call.Add(gtx.Ops)
 	return dims
@@ -676,7 +648,7 @@ func buttonBar(gtx layout.Context, th *material.Theme, t *typesTab, m *Model) la
 				b.TextSize = unit.Sp(12)
 				b.Inset = layout.UniformInset(unit.Dp(10))
 				if !m.CanAssign() {
-					b.Background = t.pal.dim(t.pal.contrastBg, 0.35)
+					b.Background = t.pal.deadAccent()
 				}
 				return b.Layout(gtx)
 			}),
@@ -685,7 +657,7 @@ func buttonBar(gtx layout.Context, th *material.Theme, t *typesTab, m *Model) la
 				b.TextSize = unit.Sp(12)
 				b.Inset = layout.UniformInset(unit.Dp(10))
 				if !m.CanUnset() {
-					b.Background = t.pal.dim(t.pal.contrastBg, 0.35)
+					b.Background = t.pal.deadAccent()
 				}
 				return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, b.Layout)
 			}),
@@ -696,7 +668,7 @@ func buttonBar(gtx layout.Context, th *material.Theme, t *typesTab, m *Model) la
 				b := material.Button(th, &t.clear, "Clear role")
 				b.TextSize = unit.Sp(11)
 				b.Inset = layout.UniformInset(unit.Dp(8))
-				b.Background = mix(th.Palette.Bg, th.Palette.Fg, 0.12)
+				b.Background = t.pal.fieldPlate()
 				b.Color = th.Palette.Fg
 				return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, b.Layout)
 			}),

@@ -42,15 +42,15 @@ type iconCache struct {
 	pal pal
 }
 
-// iconCacheSize is the cap from the plan (§5.5 "LRU-ish cache capped (say 300 images)").
-const iconCacheSize = 300
+// The cache cap is a density value now (density.go): the plan's §5.5 "LRU-ish
+// cache capped (say 300 images)".
 
 // newIconCache returns an empty cache. Decoding happens on first draw.
 func newIconCache() *iconCache {
 	return &iconCache{
 		by:     map[string]paint.ImageOp{},
 		failed: map[string]bool{},
-		max:    iconCacheSize,
+		max:    dens.iconCacheMax,
 	}
 }
 

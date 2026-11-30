@@ -511,7 +511,7 @@ func TestBodyControlsAreInertBehindADialog(t *testing.T) {
 	if err := m.BeginRemove("miniapp.desktop"); err == nil {
 		t.Error("BeginRemove opened a second dialog under the wizard")
 	}
-	if err := m.BannerAction("Rebuild desktop database"); err == nil {
+	if err := m.BannerAction(ActionRebuild); err == nil {
 		t.Error("a banner action replaced the wizard's plan")
 	}
 	m.WizardCancel()

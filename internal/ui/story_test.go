@@ -138,7 +138,7 @@ func TestStoryT1PortableBrowserEndToEnd(t *testing.T) {
 		if _, stale := s.m.CacheStaleNow(); !stale {
 			t.Error("CacheStale does not report the hand-dropped entry, so the button would stay disabled")
 		}
-		if err := s.m.BannerAction("Rebuild desktop database"); err != nil {
+		if err := s.m.BannerAction(ActionRebuild); err != nil {
 			t.Fatalf("the Rebuild action failed: %v", err)
 		}
 		if err := s.m.Apply(); err != nil {

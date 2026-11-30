@@ -103,7 +103,7 @@ func (p *preview) content(gtx layout.Context, th *material.Theme, m *Model) layo
 	}
 	ws = append(ws, section(th, "Options"))
 	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-		c := material.CheckBox(th, &p.addAssoc, "Also list the app in [Added Associations] (what a desktop does itself)")
+		c := material.CheckBox(th, &p.addAssoc, m.AddAssocLabel())
 		c.TextSize = unit.Sp(11)
 		dims := c.Layout(gtx)
 		// Layout consumed the click; the model owns the choice, so a
@@ -115,9 +115,9 @@ func (p *preview) content(gtx layout.Context, th *material.Theme, m *Model) layo
 		// empty size stacked the buttons on top of this line.
 		return dims
 	})
-	if sh := m.ShadowOption(); sh != "" {
+	if sh := m.ShadowCaption(); sh != "" {
 		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-			c := material.CheckBox(th, &p.shadow, "Also write this line to "+sh+" (it beats mimeapps.list for both consumers)")
+			c := material.CheckBox(th, &p.shadow, sh)
 			c.TextSize = unit.Sp(11)
 			dims := c.Layout(gtx)
 			if p.shadow.Value != m.AlsoShadowOn() {
@@ -162,7 +162,7 @@ func (p *preview) buttons(gtx layout.Context, th *material.Theme, m *Model) layo
 				b := material.Button(th, &p.cancel, "Cancel")
 				b.TextSize = unit.Sp(12)
 				b.Inset = layout.UniformInset(unit.Dp(10))
-				b.Background = mix(th.Palette.Bg, th.Palette.Fg, 0.12)
+				b.Background = p.pal.fieldPlate()
 				// The palette's ContrastFg is white, which on a washed-out grey
 				// plate is an invisible label: a button the user cannot read is
 				// a button they cannot trust.
@@ -216,7 +216,7 @@ func monoBlock(gtx layout.Context, th *material.Theme, p pal, text string) layou
 			return l.Layout(gtx)
 		})
 	}
-	bg := mix(th.Palette.Bg, th.Palette.Fg, 0.05)
+	bg := p.planBlock()
 	return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		macro := op.Record(gtx.Ops)
 		dims := flexAll(gtx, layout.Vertical, ws)

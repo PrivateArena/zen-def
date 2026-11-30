@@ -27,7 +27,7 @@ import (
 type Wizard struct {
 	Step int // 1 binary · 2 name+icon · 3 types · 4 preview
 
-	// Step 1: the binary.
+	// The binary step: the program.
 	Binary        string
 	BinaryProblem string // why the binary is not usable, "" when it is
 	BinaryOK      bool
@@ -38,18 +38,18 @@ type Wizard struct {
 	ExistingUser  string // the USER entry we would edit in place (path), "" none
 	EditExisting  bool   // Q2's default: keep the hand-made file, edit it
 
-	// Step 2: name + icon.
+	// The name-and-icon step.
 	Name        string
 	Icon        string   // the Icon= value we will write ("" = no icon)
 	IconMode    string   // "guess" · "theme" · "none"
 	IconGuesses []string // GuessIcon candidates (F13): files first, theme name last
 	IconNote    string
 
-	// Step 3: types.
+	// The types step.
 	Roles      map[mime.Role]bool
 	OtherTypes string
 
-	// Step 4: the checkboxes and the plan.
+	// The preview step: the checkboxes and the plan.
 	AddAssoc   bool
 	XfceHelper bool
 	XfceRole   mime.Role
@@ -111,6 +111,109 @@ func (m *Model) WizardBack() {
 	m.wizardRefresh()
 }
 
+// wizardStep is one row of the wizard: its identity, the two sentences the
+// card prints, and what validates before the Next button advances. The table
+// below is the ONE owner of the step count — "step N of M", the footer's
+// Back/Next/Confirm rule and the preview step's plan build all read it, so
+// inserting a step is inserting one row, never editing six places.
+type wizardStep struct {
+	// id is what the dialog switches on: a name, not a bare number.
+	id string
+	// title completes the card caption ("step N of M: the title").
+	title string
+	// hint is the sentence under the caption.
+	hint string
+	// validate says why the step cannot be left yet (nil: the step is the
+	// preview — Next does nothing there, the Confirm button applies).
+	validate func(m *Model, w *Wizard) error
+}
+
+// The step identities. They are strings so a dialog, a test and the table can
+// name the same step without agreeing on a number.
+const (
+	stepBinary  = "binary"
+	stepName    = "name"
+	stepTypes   = "types"
+	stepPreview = "preview"
+)
+
+// wizardSteps is the register wizard, in order.
+var wizardSteps = []wizardStep{
+	{
+		id:    stepBinary,
+		title: "the program",
+		hint:  "Pick the executable. zen-def only checks that the file exists and has the executable bit — it never runs it.",
+		validate: func(m *Model, w *Wizard) error {
+			if !w.BinaryOK {
+				return fmt.Errorf("Pick an existing executable file first.")
+			}
+			return m.validateID(w.ID)
+		},
+	},
+	{
+		id:    stepName,
+		title: "name and icon",
+		hint:  "The name the menu will show, and the icon. The candidates below come from the program's own directory (F13).",
+		validate: func(m *Model, w *Wizard) error {
+			if strings.TrimSpace(w.Name) == "" {
+				return fmt.Errorf("The application needs a name.")
+			}
+			return nil
+		},
+	},
+	{
+		id:    stepTypes,
+		title: "which types",
+		hint:  "Tick the roles this program should take over. A URL role writes %u into Exec; a file role writes %F.",
+		validate: func(m *Model, w *Wizard) error {
+			if len(m.wizardTypes()) == 0 {
+				return fmt.Errorf("Tick at least one type, or name one under “other types”.")
+			}
+			return nil
+		},
+	},
+	{
+		id:    stepPreview,
+		title: "preview",
+		hint:  "Nothing has been written yet. This is exactly what the final button will put on disk.",
+		// No validate: the preview step is left by Confirm, not by Next.
+	},
+}
+
+// wizardStepAt is the step at the 1-based position n.
+func wizardStepAt(n int) (wizardStep, bool) {
+	if n < 1 || n > len(wizardSteps) {
+		return wizardStep{}, false
+	}
+	return wizardSteps[n-1], true
+}
+
+// wizardStepIsPreview says whether step n is the one that builds the plan and
+// offers Confirm — the dialog's "last" rule, read from the table.
+func wizardStepIsPreview(n int) bool {
+	st, ok := wizardStepAt(n)
+	return ok && st.id == stepPreview
+}
+
+// WizardStepHeading is the wizard card's caption for step n: which step, of
+// how many, called what.
+func (m *Model) WizardStepHeading(n int) string {
+	st, ok := wizardStepAt(n)
+	if !ok {
+		return "Register a portable app"
+	}
+	return "Register a portable app — step " + itoa(n) + " of " + itoa(len(wizardSteps)) + ": " + st.title
+}
+
+// WizardStepHint is the sentence under the card's caption.
+func (m *Model) WizardStepHint(n int) string {
+	st, ok := wizardStepAt(n)
+	if !ok {
+		return ""
+	}
+	return st.hint
+}
+
 // WizardNext validates the current step and advances. The last step is the
 // preview: Next there does nothing, the Confirm button applies.
 func (m *Model) WizardNext() error {
@@ -118,31 +221,16 @@ func (m *Model) WizardNext() error {
 	if w == nil {
 		return nil
 	}
-	switch w.Step {
-	case 1:
-		if !w.BinaryOK {
-			w.Err = "Pick an existing executable file first."
-			return fmt.Errorf("%s", w.Err)
-		}
-		if err := m.validateID(w.ID); err != nil {
-			w.Err = err.Error()
-			return err
-		}
-	case 2:
-		if strings.TrimSpace(w.Name) == "" {
-			w.Err = "The application needs a name."
-			return fmt.Errorf("%s", w.Err)
-		}
-	case 3:
-		if len(m.wizardTypes()) == 0 {
-			w.Err = "Tick at least one type, or name one under “other types”."
-			return fmt.Errorf("%s", w.Err)
-		}
-	case 4:
-		return nil
+	st, ok := wizardStepAt(w.Step)
+	if !ok || st.validate == nil {
+		return nil // the preview step (or a nonsense index): Next does nothing
+	}
+	if err := st.validate(m, w); err != nil {
+		w.Err = err.Error()
+		return err
 	}
 	w.Err = ""
-	if w.Step < 4 {
+	if w.Step < len(wizardSteps) {
 		w.Step++
 	}
 	m.wizardRefresh()
@@ -158,7 +246,7 @@ func (m *Model) wizardRefresh() {
 		return
 	}
 	w.Plan, w.PlanText, w.Err = nil, "", ""
-	if w.Step == 4 {
+	if wizardStepIsPreview(w.Step) {
 		m.BuildWizardPlan()
 	}
 }

@@ -186,11 +186,11 @@ func TestTheScrimIsFeltAndTheDialogStillStandsOffIt(t *testing.T) {
 	}
 }
 
-// The surfaces the drawing code paints text ON. The page is the easy one; these
-// are the eleven mixes the widgets actually make, each copied from the call site
-// named beside it, and each ink the colour that site chooses. A palette may look
-// right on its page and wrong on a selected row, which is the bug this table
-// exists to catch.
+// The surfaces the drawing code paints text ON. The page is the easy one; the
+// table below grades the SAME accessors appearance.go names and the widgets
+// call, each ink the colour that site chooses. A palette may look right on its
+// page and wrong on a selected row, which is the bug this table exists to
+// catch.
 type inkFunc func(pal) color.NRGBA
 
 // inkSpec is one colour a site paints; ink reads as a sentence in the table.
@@ -207,20 +207,66 @@ type paintedSite struct {
 	inks    []inkSpec
 }
 
-// The surfaces, by the mix the drawing code makes.
-func selRow(p pal) color.NRGBA     { return mix(p.bg, p.contrastBg, 0.12) }
-func roleChip(p pal) color.NRGBA   { return mix(p.bg, p.contrastBg, 0.25) }
-func warnStrip(p pal) color.NRGBA  { return mix(p.bg, p.warn, 0.06) }
-func deadButton(p pal) color.NRGBA { return mix(p.bg, p.fg, 0.08) }
-func planBlock(p pal) color.NRGBA  { return mix(p.bg, p.fg, 0.05) }
-func deadAccent(p pal) color.NRGBA { return p.dim(p.contrastBg, 0.35) }
-func stillTab(p pal) color.NRGBA   { return mix(p.bg, p.fg, 0.10) }
-func quietChip(p pal) color.NRGBA  { return mix(p.bg, p.fg, 0.03) }
-func fieldPlate(p pal) color.NRGBA { return mix(p.bg, p.fg, 0.12) }
-func iconPlate(p pal) color.NRGBA  { return mix(p.bg, p.contrastBg, 0.10) }
+// The surfaces are the accessors the drawing code calls — appearance.go names
+// each mix once, and this test grades THAT function, not a copy of it. The
+// golden below pins the shipped palettes' bytes so a factor change is a
+// deliberate, said-out-loud edit rather than a silent re-grade of a different
+// colour.
+var surfaces = map[string]func(pal) color.NRGBA{
+	"selRow":         pal.selRow,
+	"roleChipActive": pal.roleChipActive,
+	"warnStrip":      pal.warnStrip,
+	"deadButton":     pal.deadButton,
+	"planBlock":      pal.planBlock,
+	"deadAccent":     pal.deadAccent,
+	"stillTab":       pal.stillTab,
+	"quietChip":      pal.quietChip,
+	"fieldPlate":     pal.fieldPlate,
+	"iconPlate":      pal.iconPlate,
+}
+
+// goldenPaintedSurfaces is the ONE legitimate literal list: the exact bytes
+// the shipped light and dark palettes paint for every named surface, as of
+// the day the accessors were extracted. If one of these must change, the mix
+// changed, and the change belongs in a commit that says so.
+var goldenPaintedSurfaces = map[string]struct{ light, dark color.NRGBA }{
+	"selRow":         {color.NRGBA{0xe7, 0xea, 0xf6, 0xff}, color.NRGBA{0x28, 0x2d, 0x3c, 0xff}},
+	"roleChipActive": {color.NRGBA{0xcf, 0xd3, 0xec, 0xff}, color.NRGBA{0x2d, 0x35, 0x50, 0xff}},
+	"warnStrip":      {color.NRGBA{0xfb, 0xf5, 0xf0, 0xff}, color.NRGBA{0x2e, 0x2d, 0x2a, 0xff}},
+	"deadButton":     {color.NRGBA{0xea, 0xea, 0xea, 0xff}, color.NRGBA{0x33, 0x36, 0x39, 0xff}},
+	"planBlock":      {color.NRGBA{0xf2, 0xf2, 0xf2, 0xff}, color.NRGBA{0x2d, 0x30, 0x33, 0xff}},
+	"deadAccent":     {color.NRGBA{0x82, 0x8d, 0xce, 0xff}, color.NRGBA{0x3e, 0x4d, 0x90, 0xff}},
+	"stillTab":       {color.NRGBA{0xe5, 0xe5, 0xe5, 0xff}, color.NRGBA{0x37, 0x3a, 0x3d, 0xff}},
+	"quietChip":      {color.NRGBA{0xf7, 0xf7, 0xf7, 0xff}, color.NRGBA{0x29, 0x2c, 0x2f, 0xff}},
+	"fieldPlate":     {color.NRGBA{0xe0, 0xe0, 0xe0, 0xff}, color.NRGBA{0x3b, 0x3e, 0x41, 0xff}},
+	"iconPlate":      {color.NRGBA{0xeb, 0xed, 0xf7, 0xff}, color.NRGBA{0x27, 0x2c, 0x38, 0xff}},
+}
+
+// TestPaintedSurfacesMatchTheirGolden grades the SAME accessors the widgets
+// call against the bytes they produced before the accessors existed.
+func TestPaintedSurfacesMatchTheirGolden(t *testing.T) {
+	for name, want := range goldenPaintedSurfaces {
+		get, ok := surfaces[name]
+		if !ok {
+			t.Errorf("golden %q names no accessor — the surface lost its owner", name)
+			continue
+		}
+		if got := get(lightPal); got != want.light {
+			t.Errorf("%s on light = %v, want the golden %v (a mix changed)", name, got, want.light)
+		}
+		if got := get(darkPal); got != want.dark {
+			t.Errorf("%s on dark = %v, want the golden %v (a mix changed)", name, got, want.dark)
+		}
+	}
+	for name := range surfaces {
+		if _, ok := goldenPaintedSurfaces[name]; !ok {
+			t.Errorf("accessor %q has no golden — pin the bytes it ships with", name)
+		}
+	}
+}
 
 var paintedSites = []paintedSite{
-	{"a selected row (types.go row, apps.go row, pathbrowser.go row)", selRow, []inkSpec{
+	{"a selected row (types.go row, apps.go row, pathbrowser.go row)", pal.selRow, []inkSpec{
 		ink("fg", func(p pal) color.NRGBA { return p.fg }),
 		ink("faded 0.40", func(p pal) color.NRGBA { return p.faded(0.40) }),
 		ink("faded 0.45", func(p pal) color.NRGBA { return p.faded(0.45) }),
@@ -228,37 +274,37 @@ var paintedSites = []paintedSite{
 		ink("warn", func(p pal) color.NRGBA { return p.warn }),
 		ink("ok", func(p pal) color.NRGBA { return p.ok }),
 	}},
-	{"an active role chip (types.go roleChip)", roleChip, []inkSpec{
+	{"an active role chip (types.go roleChip)", pal.roleChipActive, []inkSpec{
 		ink("fg", func(p pal) color.NRGBA { return p.fg }),
 		ink("faded 0.35", func(p pal) color.NRGBA { return p.faded(0.35) }),
 	}},
-	{"a quiet role chip (types.go roleChip, inactive)", quietChip, []inkSpec{
+	{"a quiet role chip (types.go roleChip, inactive)", pal.quietChip, []inkSpec{
 		ink("fg", func(p pal) color.NRGBA { return p.fg }),
 		ink("faded 0.35", func(p pal) color.NRGBA { return p.faded(0.35) }),
 	}},
-	{"a warning strip (layout.go banners)", warnStrip, []inkSpec{
+	{"a warning strip (layout.go banners)", pal.warnStrip, []inkSpec{
 		ink("warn", func(p pal) color.NRGBA { return p.warn }),
 		ink("faded 0.40", func(p pal) color.NRGBA { return p.faded(0.40) }),
 		ink("faded 0.55", func(p pal) color.NRGBA { return p.faded(0.55) }),
 	}},
-	{"a dead button (apps.go button, pathbrowser.go, entrydialogs.go)", deadButton, []inkSpec{
+	{"a dead button (apps.go button, pathbrowser.go, entrydialogs.go)", pal.deadButton, []inkSpec{
 		ink("faded 0.60", func(p pal) color.NRGBA { return p.faded(0.60) }),
 	}},
-	{"an inactive tab (layout.go tab)", stillTab, []inkSpec{
+	{"an inactive tab (layout.go tab)", pal.stillTab, []inkSpec{
 		ink("faded 0.15", func(p pal) color.NRGBA { return p.faded(0.15) }),
 	}},
-	{"a dialog field (entrydialogs.go)", fieldPlate, []inkSpec{
+	{"a dialog field (entrydialogs.go)", pal.fieldPlate, []inkSpec{
 		ink("fg", func(p pal) color.NRGBA { return p.fg }),
 		ink("faded 0.50", func(p pal) color.NRGBA { return p.faded(0.50) }),
 	}},
-	{"a plan block (preview.go monoBlock, entrydialogs.go)", planBlock, []inkSpec{
+	{"a plan block (preview.go monoBlock, entrydialogs.go)", pal.planBlock, []inkSpec{
 		ink("fg", func(p pal) color.NRGBA { return p.fg }),
 		ink("the ok-tinted line", func(p pal) color.NRGBA { return mix(p.fg, p.ok, 0.25) }),
 	}},
-	{"an icon plate (entrydialogs.go iconPlaceholder)", iconPlate, []inkSpec{
+	{"an icon plate (types.go candidate, entrydialogs.go iconPlaceholder)", pal.iconPlate, []inkSpec{
 		ink("card", func(p pal) color.NRGBA { return p.card }),
 	}},
-	{"a disabled accent button (types.go assign, unset)", deadAccent, []inkSpec{
+	{"a disabled accent button (types.go assign, unset)", pal.deadAccent, []inkSpec{
 		ink("contrastFg", func(p pal) color.NRGBA { return p.contrastFg }),
 	}},
 }

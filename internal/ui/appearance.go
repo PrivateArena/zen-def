@@ -237,6 +237,48 @@ func (p pal) dim(c color.NRGBA, t float32) color.NRGBA { return mix(c, p.bg, t) 
 // a word than a field.
 func (p pal) surface() color.NRGBA { return p.bg }
 
+// ------------------------------------------------- the painted surfaces ---
+
+// Each surface the widgets paint text ON is named ONCE, here, and the drawing
+// files call the accessor. TestTextReadsWhereItIsPainted grades these same
+// accessors (with the shipped palettes' bytes pinned as a golden), so a
+// factor changed here is a factor the contrast test re-grades — it cannot be
+// left behind the way a list "copied from the call site" was.
+
+// selRow is the selected row's plate (types.go, apps.go, pathbrowser.go).
+func (p pal) selRow() color.NRGBA { return mix(p.bg, p.contrastBg, 0.12) }
+
+// roleChipActive is the Common-tasks chip that is switched on (types.go).
+func (p pal) roleChipActive() color.NRGBA { return mix(p.bg, p.contrastBg, 0.25) }
+
+// warnStrip is the banner area's background (layout.go).
+func (p pal) warnStrip() color.NRGBA { return mix(p.bg, p.warn, 0.06) }
+
+// deadButton is a greyed-out button's plate (apps.go, pathbrowser.go,
+// entrydialogs.go).
+func (p pal) deadButton() color.NRGBA { return mix(p.bg, p.fg, 0.08) }
+
+// planBlock is the plate under the verbatim plan text (preview.go,
+// entrydialogs.go, types.go footer).
+func (p pal) planBlock() color.NRGBA { return mix(p.bg, p.fg, 0.05) }
+
+// deadAccent is the filled button whose action is unavailable (types.go).
+func (p pal) deadAccent() color.NRGBA { return p.dim(p.contrastBg, 0.35) }
+
+// stillTab is the tab button that is not showing (layout.go).
+func (p pal) stillTab() color.NRGBA { return mix(p.bg, p.fg, 0.10) }
+
+// quietChip is the Common-tasks chip that is switched off (types.go).
+func (p pal) quietChip() color.NRGBA { return mix(p.bg, p.fg, 0.03) }
+
+// fieldPlate is a dialog field or neutral button's plate (entrydialogs.go,
+// preview.go, types.go).
+func (p pal) fieldPlate() color.NRGBA { return mix(p.bg, p.fg, 0.12) }
+
+// iconPlate is the square behind an icon candidate (types.go candidate,
+// entrydialogs.go icon placeholder).
+func (p pal) iconPlate() color.NRGBA { return mix(p.bg, p.contrastBg, 0.10) }
+
 // mix blends a towards b by t.
 func mix(a, b color.NRGBA, t float32) color.NRGBA {
 	return color.NRGBA{

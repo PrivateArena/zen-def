@@ -136,6 +136,11 @@ type Extra struct {
 	RegistryKeys []Type
 	// AppTypes is every type named by a .desktop MimeType=.
 	AppTypes []Type
+	// RoleSchemes is every x-scheme-handler type the caller's role table
+	// bundles. It is seeded like builtinSchemes (srcScheme): the shipped and
+	// settings-defined roles are the SOURCE for those rows, so a bundled
+	// scheme handler is never "not in the system database".
+	RoleSchemes []Type
 }
 
 // Report is what Load found on the way: never fatal, always printable
@@ -315,6 +320,14 @@ func loadDirs(dirs []string, x Extra) (*DB, Report) {
 
 	for _, s := range builtinSchemes {
 		d.add(s, srcScheme)
+	}
+	// The role table's own scheme handlers join the built-in list (the roles
+	// are the source: whatever a shipped or settings-defined row bundles must
+	// have a row of its own, F9).
+	for _, t := range x.RoleSchemes {
+		if !d.add(Normalize(t), srcScheme) {
+			badSeed(&rep, "role scheme type", t)
+		}
 	}
 	for _, t := range x.RegistryKeys {
 		n := Normalize(t)

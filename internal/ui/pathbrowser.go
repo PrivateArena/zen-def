@@ -295,7 +295,7 @@ func (b *pathBrowser) Layout(gtx layout.Context, th *material.Theme, m *Model) l
 					btn := material.Button(th, &b.choose, label)
 					btn.TextSize = unit.Sp(11)
 					if b.pending == "" {
-						btn.Background = mix(th.Palette.Bg, th.Palette.Fg, 0.08)
+						btn.Background = b.pal.deadButton()
 						btn.Color = b.pal.faded(0.6)
 					}
 					return btn.Layout(gtx)
@@ -361,7 +361,7 @@ func (b *pathBrowser) row(gtx layout.Context, th *material.Theme, e BrowseEntry,
 	})
 	call := macro.Stop()
 	if sel {
-		paintRect(gtx, dims.Size, mix(th.Palette.Bg, th.Palette.ContrastBg, 0.12))
+		paintRect(gtx, dims.Size, b.pal.selRow())
 	}
 	call.Add(gtx.Ops)
 	return dims

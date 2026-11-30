@@ -62,8 +62,8 @@ func TestCtrl0IsTheDesktopSizeAndCtrlMinusStopsAtTheFloor(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		m.StepZoom(-1)
 	}
-	if m.Zoom() != 0.7 {
-		t.Fatalf("Zoom() = %v, want the floor 0.7", m.Zoom())
+	if m.Zoom() != config.ZoomMin {
+		t.Fatalf("Zoom() = %v, want the floor %v", m.Zoom(), config.ZoomMin)
 	}
 	if m.StepZoom(-1) {
 		t.Error("a zoom already at the floor reported another step down")
@@ -72,8 +72,8 @@ func TestCtrl0IsTheDesktopSizeAndCtrlMinusStopsAtTheFloor(t *testing.T) {
 	if !strings.Contains(m.Status().Text, "as small as zen-def goes") {
 		t.Errorf("the floor went unannounced: %q", m.Status().Text)
 	}
-	if !m.ResetZoom() || m.Zoom() != 1.0 {
-		t.Errorf("Ctrl+0 gave %v, want 1.0", m.Zoom())
+	if !m.ResetZoom() || m.Zoom() != config.ZoomDefault {
+		t.Errorf("Ctrl+0 gave %v, want %v", m.Zoom(), config.ZoomDefault)
 	}
 	assertFileContains(t, f.path(rel), `"zoom": 1`)
 	if m.ResetZoom() {
@@ -90,7 +90,7 @@ func TestCtrl0IsTheDesktopSizeAndCtrlMinusStopsAtTheFloor(t *testing.T) {
 func TestTheFirstChangeWritesTheFileThatDidNotExist(t *testing.T) {
 	f := newFixture(t)
 	m := f.model(t)
-	if m.Zoom() != 1.0 || m.ScrollSpeed() != 4.0 {
+	if m.Zoom() != config.ZoomDefault || m.ScrollSpeed() != config.ScrollSpeedDefault {
 		t.Fatalf("with no file, defaults: zoom %v speed %v", m.Zoom(), m.ScrollSpeed())
 	}
 	if !strings.Contains(strings.Join(m.SettingsNotes(), "\n"), "no settings file") {
@@ -216,8 +216,8 @@ func TestABrokenFileIsRepairedAndSaidOutLoud(t *testing.T) {
 	f := newFixture(t)
 	f.write("home/user/.config/zen-def/config.json", `{"zoom": 99, "theme": "bright"}`)
 	m := f.model(t)
-	if m.Zoom() != 2.4 {
-		t.Errorf("zoom escaped the ceiling: %v", m.Zoom())
+	if m.Zoom() != config.ZoomMax {
+		t.Errorf("zoom escaped the ceiling: %v, want %v", m.Zoom(), config.ZoomMax)
 	}
 	if m.Dark() {
 		t.Error("an unknown theme name must fall back to auto, not to dark")

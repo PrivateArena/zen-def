@@ -33,7 +33,7 @@ import (
 type AppRow struct {
 	ID       string // the desktop id, e.g. "firefox.desktop"
 	Name     string // the localised entry Name
-	Origin   string // "user" · "system"
+	Origin   string // the provenance word of the entry's layer (see provenance)
 	Types    int    // how many MIME types the entry declares (F1: usually 0)
 	Exec     string // the Exec target the row prints
 	State    string // ExecState.String(): "ok" · "binary not found" · …
@@ -140,10 +140,11 @@ func appMatches(a *desktop.App, q string) bool {
 // filtered out (F20, D15): a dead, hidden, field-code-less entry is a row with
 // words on it, never a missing row.
 func (m *Model) appRow(a *desktop.App) AppRow {
+	originWord, _ := provenance(a.Origin)
 	r := AppRow{
 		ID:       a.ID,
 		Name:     a.Name,
-		Origin:   "system",
+		Origin:   originWord,
 		Types:    len(a.Mimes),
 		Exec:     a.Argv0,
 		State:    a.ExecState.String(),
@@ -159,9 +160,6 @@ func (m *Model) appRow(a *desktop.App) AppRow {
 	}
 	if r.Exec == "" {
 		r.Exec = "(no Exec)"
-	}
-	if r.IsUser {
-		r.Origin = "user"
 	}
 	if a.ExecState != desktop.ExecOK {
 		r.Dead = true
@@ -434,6 +432,17 @@ func (m *Model) cacheWrite(add map[string][]mime.Type, drop []string) (mimeapps.
 
 // ------------------------------------------------------------- the role strip ---
 
+// m0 is the friendly form of a desktop id for a chip: no vendor prefix, no
+// ".desktop". It lives with the model because the shortened name is part of
+// the Caption the strip prints, and every printed string is decided here.
+func m0(id string) string {
+	s := strings.TrimSuffix(id, desktop.EntrySuffix)
+	if i := strings.LastIndex(s, "."); i >= 0 {
+		s = s[i+1:]
+	}
+	return s
+}
+
 // RoleEntry is one button of the Common-tasks strip.
 type RoleEntry struct {
 	Role  mime.Role
@@ -447,6 +456,12 @@ type RoleEntry struct {
 	// the answer a user wants before clicking.
 	Partial bool
 	Active  bool
+	// Caption is the strip's whole sub-line, decided here so the chip only
+	// paints: the shortened app name when one app covers the bundle, "click
+	// to clear" on the active role, "mixed" for a partial bundle and "not
+	// set" for an empty one (pattern #8: the widget prints this, it never
+	// picks between it).
+	Caption string
 }
 
 // rolesList is the strip's content: every row of the Model's role table that
@@ -459,6 +474,16 @@ func (m *Model) rolesList() []RoleEntry {
 	for _, d := range rows {
 		e := RoleEntry{Role: d.Role, Label: d.Label, Types: m.canonicalBundle(d.Types), Active: m.roleIs(d.Role)}
 		e.Current, e.Partial = m.roleCoverage(d.Role)
+		switch {
+		case e.Current != "":
+			e.Caption = m0(e.Current)
+		case e.Active:
+			e.Caption = "click to clear"
+		case e.Partial:
+			e.Caption = "mixed"
+		default:
+			e.Caption = "not set"
+		}
 		out = append(out, e)
 	}
 	return out
@@ -560,12 +585,6 @@ func (m *Model) canonicalBundle(ts []mime.Type) []mime.Type {
 		out = append(out, c)
 	}
 	return out
-}
-
-// rolePartOf reports whether a type belongs to the active role.
-func (m *Model) rolePartOf(t mime.Type) bool {
-	r, ok := m.roleFor(t)
-	return ok && r == m.role
 }
 
 // roleTypes is the active role's type list, canonicalised for this machine

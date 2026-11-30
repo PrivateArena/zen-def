@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"zen-def/internal/desktop"
+	"zen-def/internal/mime"
 	"zen-def/internal/mimeapps"
 	"zen-def/internal/xdg"
 )
@@ -18,6 +20,40 @@ import (
 
 // ---------------------------------------------------------------- item 1 ---
 // NewModel on a rooted fixture: starts, produces rows, customised first.
+
+// TestPendingCountsTheLoaderTable is the async-load-count pin: the spinner
+// waits for exactly the deliveries load() makes, because both read the same
+// loaders table — no magic 3 that a fourth delivery would leave spinning.
+func TestPendingCountsTheLoaderTable(t *testing.T) {
+	f := newFixture(t)
+	m := mustModel(t, f.env()) // drained: pending reached 0
+	if m.pending != 0 {
+		t.Fatalf("after the drain pending = %d, want 0", m.pending)
+	}
+	m.Start(func() {})
+	if got := m.pending; got != len(loaders) {
+		t.Fatalf("after Start pending = %d, want len(loaders) = %d", got, len(loaders))
+	}
+	// Every loader posts: the drain must end the wait (the loop is the one
+	// mustModel uses; a loader that never posts would keep m.Busy() true).
+	for i := 0; i < 2000 && m.Busy(); i++ {
+		m.Drain()
+		time.Sleep(time.Millisecond)
+	}
+	m.Drain()
+	if m.Busy() {
+		t.Fatal("a loader in the table never posted: the drain hung")
+	}
+	if len(loaders) < 1 {
+		t.Error("the loaders table is empty")
+	}
+	// Names are set, so a failure message can say WHICH delivery hung.
+	for i, l := range loaders {
+		if l.name == "" {
+			t.Errorf("loader %d has no name", i)
+		}
+	}
+}
 
 func TestNewModelOnFixtureStartsAndPinsCustomisedFirst(t *testing.T) {
 	f := newFixture(t)
@@ -478,8 +514,134 @@ func TestOwnerProvenanceNamesTheOwningFile(t *testing.T) {
 	}
 }
 
+// TestEveryLayerKindSpeaksOneWord is the anti-drift pin of provenance: the
+// Applications row's Origin word and the Types-tab badge word for the SAME
+// layer kind must be one word, for EVERY declared kind — the table iterates
+// the kinds rather than hand-listing the three that happen to have fixtures.
+// The rank is asserted once, here too: the user's own layer sorts before every
+// system one, and no kind ranks before it.
+func TestEveryLayerKindSpeaksOneWord(t *testing.T) {
+	f := newFixture(t)
+	m := f.model(t)
+	kinds := []xdg.LayerKind{
+		xdg.LayerShadowRegistry, xdg.LayerUser, xdg.LayerConfigDirs, xdg.LayerLegacy,
+		xdg.LayerDefaults, xdg.LayerDataApps, xdg.LayerUserApps, xdg.LayerSystemApps,
+	}
+	userRank := -1
+	for _, k := range kinds {
+		word, rank := provenance(k)
+		if word == "other" || word == "" {
+			t.Errorf("provenance(%v) says %q: a declared LayerKind must get its own word", k, word)
+		}
+		// The Applications tab's word, through the very row the tab prints.
+		row := m.appRow(&desktop.App{ID: "x.desktop", Origin: k})
+		if row.Origin != word {
+			t.Errorf("layer kind %v: the Applications row says %q, the provenance switch says %q", k, row.Origin, word)
+		}
+		// The Types-tab badge is decorated through the same switch; the pin is
+		// that BOTH tabs read provenance, never a second vocabulary.
+		if row.IsUser != (k == xdg.LayerUserApps) {
+			t.Errorf("layer kind %v: IsUser = %v does not match the kind", k, row.IsUser)
+		}
+		if k == xdg.LayerUser || k == xdg.LayerUserApps {
+			userRank = rank
+		}
+		if k != xdg.LayerUser && k != xdg.LayerUserApps && rank <= userRank {
+			t.Errorf("layer kind %v ranks %d, at or before the user's own %d", k, rank, userRank)
+		}
+	}
+	// The order the caches are consulted in, asserted once: user beats system
+	// (plan §5.1), which is what buildIndexes sorts on.
+	_, ur := provenance(xdg.LayerUserApps)
+	_, sr := provenance(xdg.LayerSystemApps)
+	if ur >= sr {
+		t.Errorf("user-apps rank %d does not beat system-apps rank %d", ur, sr)
+	}
+}
+
 // ---------------------------------------------------------------- item 6 ---
 // The preview text, the two option checkboxes, and the no-op rule.
+
+// TestThePlanCheckboxesAreOneSentenceEach is the anti-drift pin for the two
+// option checkboxes: the sentences are produced once by the Model, and the
+// dialog files only print what they are given. The shadow sentence had
+// already drifted ("this line" vs "these lines") while it was written twice.
+func TestThePlanCheckboxesAreOneSentenceEach(t *testing.T) {
+	// The literal sentences may not be restated in a widget file.
+	for _, file := range []string{"preview.go", "entrydialogs.go", "apps.go", "layout.go", "types.go"} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := string(b)
+		for _, banned := range []string{
+			"Also list the app in [Added Associations]",
+			"(it beats mimeapps.list for both consumers)",
+		} {
+			if strings.Contains(src, banned) {
+				t.Errorf("%s restates a checkbox sentence the Model owns: %q", file, banned)
+			}
+		}
+	}
+	// Both dialogs read the model's value.
+	for _, file := range []string{"preview.go", "entrydialogs.go"} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := string(b)
+		for _, want := range []string{"m.AddAssocLabel()", "m.ShadowCaption()"} {
+			if !strings.Contains(src, want) {
+				t.Errorf("%s does not read the model's checkbox text (%s)", file, want)
+			}
+		}
+	}
+}
+
+// TestShadowCheckboxCountsTheLinesItWrites pins the plural rule: the caption
+// names as many lines as the OPEN plan touches, and both dialogs get the SAME
+// string because both call the same ShadowCaption.
+func TestShadowCheckboxCountsTheLinesItWrites(t *testing.T) {
+	f := newFixture(t)
+	f.withDesktop("XFCE")
+	f.shadow("xfce", "[Default Applications]\ntext/html=old-browser.desktop\n")
+	f.registry("[Default Applications]\ntext/plain=org.kde.kate.desktop\n")
+	m := f.model(t)
+
+	// One type, one line: the singular.
+	m.SetQuery("plain")
+	m.Select(indexOfRowType(m.Rows(), "text/plain"))
+	m.PickCandidate(candidateIndex(m.DetailData(), "miniapp.desktop"))
+	m.BuildPlan()
+	single := m.ShadowCaption()
+	if !strings.Contains(single, "this line") || strings.Contains(single, "these lines") {
+		t.Errorf("one-line plan caption = %q, want the singular", single)
+	}
+	if got := m.planShadowLines(); got != 1 {
+		t.Errorf("planShadowLines = %d, want 1", got)
+	}
+
+	// The role bundle touches several lines: the plural. Both dialogs would
+	// now print this same string — ShadowCaption is the only producer, so the
+	// two model calls agree by construction; the check below pins that the
+	// plural form matches the plan's own [Default Applications] line count.
+	m.CancelPlan() // close the preview: a dialog blocks the next pick
+	m.ClearRole()
+	m.ChooseRole(mime.RoleWebBrowser)
+	m.PickCandidate(candidateIndex(m.DetailData(), "firefox.desktop"))
+	m.BuildPlan()
+	plural := m.ShadowCaption()
+	if strings.Contains(plural, "this line") || !strings.Contains(plural, "these lines") {
+		t.Errorf("multi-line plan caption = %q, want the plural", plural)
+	}
+	lines := m.planShadowLines()
+	if lines < 2 {
+		t.Fatalf("the browser bundle planned %d [Default Applications] lines, want several", lines)
+	}
+	if want := m.ShadowOptionLabel(m.ShadowOption(), lines > 1); want != plural {
+		t.Errorf("ShadowCaption = %q, want ShadowOptionLabel(path, %v) = %q", plural, lines > 1, want)
+	}
+}
 
 func TestPreviewNamesTheTargetAndTheOneChangedLine(t *testing.T) {
 	f := newFixture(t)

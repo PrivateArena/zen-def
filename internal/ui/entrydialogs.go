@@ -151,22 +151,26 @@ func (w *wizardDialog) content(gtx layout.Context, th *material.Theme, m *Model,
 	var ws []layout.Widget
 	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(4)).Layout(gtx,
-			material.H6(th, "Register a portable app — step "+itoa(dz.Step)+" of 4: "+stepTitle(dz.Step)).Layout)
+			material.H6(th, m.WizardStepHeading(dz.Step)).Layout)
 	})
 	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(2)).Layout(gtx,
-			material.Body2(th, stepHint(dz.Step)).Layout)
+			material.Body2(th, m.WizardStepHint(dz.Step)).Layout)
 	})
 
-	switch dz.Step {
-	case 1:
-		ws = append(ws, w.step1Widgets(gtx, th, m)...)
-	case 2:
-		ws = append(ws, w.step2(gtx, th, m, icons)...)
-	case 3:
-		ws = append(ws, w.step3(gtx, th, m)...)
-	case 4:
-		ws = append(ws, w.step4(gtx, th, m)...)
+	// The step's IDENTITY picks the body: the count, the text and the
+	// validation live in wizardSteps (entryops.go), not here.
+	if st, ok := wizardStepAt(dz.Step); ok {
+		switch st.id {
+		case stepBinary:
+			ws = append(ws, w.step1Widgets(gtx, th, m)...)
+		case stepName:
+			ws = append(ws, w.step2(gtx, th, m, icons)...)
+		case stepTypes:
+			ws = append(ws, w.step3(gtx, th, m)...)
+		case stepPreview:
+			ws = append(ws, w.step4(gtx, th, m)...)
+		}
 	}
 
 	// The buttons are a FOOTER of the dialog, not the last line of the scroll
@@ -187,37 +191,11 @@ func (w *wizardDialog) content(gtx layout.Context, th *material.Theme, m *Model,
 			macro := op.Record(gtx.Ops)
 			dims := w.buttons(gtx, th, m)
 			call := macro.Stop()
-			paintRect(gtx, dims.Size, mix(th.Palette.Bg, th.Palette.Fg, 0.05))
+			paintRect(gtx, dims.Size, w.pal.planBlock())
 			call.Add(gtx.Ops)
 			return dims
 		}),
 	)
-}
-
-func stepTitle(n int) string {
-	switch n {
-	case 1:
-		return "the program"
-	case 2:
-		return "name and icon"
-	case 3:
-		return "which types"
-	default:
-		return "preview"
-	}
-}
-
-func stepHint(n int) string {
-	switch n {
-	case 1:
-		return "Pick the executable. zen-def only checks that the file exists and has the executable bit — it never runs it."
-	case 2:
-		return "The name the menu will show, and the icon. The candidates below come from the program's own directory (F13)."
-	case 3:
-		return "Tick the roles this program should take over. A URL role writes %u into Exec; a file role writes %F."
-	default:
-		return "Nothing has been written yet. This is exactly what the final button will put on disk."
-	}
 }
 
 // step1 is the binary field, the Browse button, the id and the collision note.
@@ -395,7 +373,7 @@ func (w *wizardDialog) iconRow(gtx layout.Context, th *material.Theme, icons *ic
 	})
 	call := macro.Stop()
 	if sel {
-		paintRect(gtx, dims.Size, mix(th.Palette.Bg, th.Palette.ContrastBg, 0.10))
+		paintRect(gtx, dims.Size, w.pal.iconPlate())
 	}
 	call.Add(gtx.Ops)
 	return dims
@@ -456,7 +434,7 @@ func (w *wizardDialog) step4(gtx layout.Context, th *material.Theme, m *Model) [
 	}
 	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return syncCheck(gtx, th, &w.addAssoc, "Also list the app in [Added Associations] (what a desktop does itself)",
+			return syncCheck(gtx, th, &w.addAssoc, m.AddAssocLabel(),
 				dz.AddAssoc, func(on bool) { m.WizardSetAddAssoc(on) })
 		})
 	})
@@ -468,10 +446,10 @@ func (w *wizardDialog) step4(gtx layout.Context, th *material.Theme, m *Model) [
 			})
 		})
 	}
-	if sh := m.ShadowOption(); sh != "" {
+	if sh := m.ShadowCaption(); sh != "" {
 		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 			return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return syncCheck(gtx, th, &w.shadow, "Also write these lines to "+sh+" (it beats mimeapps.list for both consumers)",
+				return syncCheck(gtx, th, &w.shadow, sh,
 					dz.AlsoShadow, func(on bool) { m.WizardSetAlsoShadow(on) })
 			})
 		})
@@ -485,7 +463,7 @@ func (w *wizardDialog) step4(gtx layout.Context, th *material.Theme, m *Model) [
 // buttons is the wizard's footer: Cancel · Back · Next/Confirm.
 func (w *wizardDialog) buttons(gtx layout.Context, th *material.Theme, m *Model) layout.Dimensions {
 	dz := m.WizardData()
-	last := dz.Step == 4
+	last := wizardStepIsPreview(dz.Step)
 	n := 0
 	if dz.Plan != nil {
 		n = len(dz.Plan.Writes)
@@ -496,7 +474,7 @@ func (w *wizardDialog) buttons(gtx layout.Context, th *material.Theme, m *Model)
 				b := material.Button(th, &w.cancel, "Cancel")
 				b.TextSize = unit.Sp(12)
 				b.Inset = layout.UniformInset(unit.Dp(10))
-				b.Background = mix(th.Palette.Bg, th.Palette.Fg, 0.12)
+				b.Background = w.pal.fieldPlate()
 				b.Color = th.Palette.Fg
 				return b.Layout(gtx)
 			}),
@@ -505,7 +483,7 @@ func (w *wizardDialog) buttons(gtx layout.Context, th *material.Theme, m *Model)
 					b := material.Button(th, &w.back, "Back")
 					b.TextSize = unit.Sp(12)
 					b.Inset = layout.UniformInset(unit.Dp(10))
-					b.Background = mix(th.Palette.Bg, th.Palette.Fg, 0.12)
+					b.Background = w.pal.fieldPlate()
 					b.Color = th.Palette.Fg
 					return b.Layout(gtx)
 				})
@@ -668,7 +646,7 @@ func (e *editorDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 							b := material.Button(th, &e.cancel, "Cancel")
 							b.TextSize = unit.Sp(12)
 							b.Inset = layout.UniformInset(unit.Dp(10))
-							b.Background = mix(th.Palette.Bg, th.Palette.Fg, 0.12)
+							b.Background = e.pal.fieldPlate()
 							b.Color = th.Palette.Fg
 							return b.Layout(gtx)
 						}),
@@ -678,7 +656,7 @@ func (e *editorDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 							b.TextSize = unit.Sp(12)
 							b.Inset = layout.UniformInset(unit.Dp(10))
 							if ed.Err != "" {
-								b.Background = mix(th.Palette.Bg, th.Palette.Fg, 0.08)
+								b.Background = e.pal.deadButton()
 								b.Color = e.pal.faded(0.6)
 							}
 							return b.Layout(gtx)
@@ -757,7 +735,7 @@ func (r *removeDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 							b := material.Button(th, &r.no, "Cancel")
 							b.TextSize = unit.Sp(12)
 							b.Inset = layout.UniformInset(unit.Dp(10))
-							b.Background = mix(th.Palette.Bg, th.Palette.Fg, 0.12)
+							b.Background = r.pal.fieldPlate()
 							b.Color = th.Palette.Fg
 							return b.Layout(gtx)
 						}),
@@ -778,7 +756,7 @@ func (r *removeDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 							b.TextSize = unit.Sp(12)
 							b.Inset = layout.UniformInset(unit.Dp(10))
 							if rm.Err != "" || rm.Plan == nil {
-								b.Background = mix(th.Palette.Bg, th.Palette.Fg, 0.12)
+								b.Background = r.pal.fieldPlate()
 								b.Color = mix(th.Palette.Fg, th.Palette.Bg, 0.5)
 							}
 							return b.Layout(gtx)
