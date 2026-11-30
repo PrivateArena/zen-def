@@ -682,3 +682,238 @@ func jsonKeys(typ reflect.Type) map[string]bool {
 	}
 	return out
 }
+
+// The keys that patch a decision the desktop or the box would otherwise make
+// (theme_when_undetected, theme_files, icon_theme, extra_schemes, ui_density),
+// the window's geometry, and the palette patch. Every one of them is tested as
+// data: absent is the shipped answer and stays out of the file, a said value is
+// kept, and an unsayable one is repaired with a note that quotes the spelling
+// the file used.
+
+func TestTheNewKeysArePatchesNotCopies(t *testing.T) {
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, fileName), `{"zoom": 1.2}`)
+	cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
+	if len(notes) != 0 {
+		t.Fatalf("a file with only known keys needed no notes: %v", notes)
+	}
+	// The accessors answer the shipped behaviour, which is today's behaviour.
+	if cfg.WhenUndetected() != ThemeWhenUndetectedDefault || cfg.WhenUndetected() != "light" {
+		t.Errorf("WhenUndetected() = %q, want the shipped light", cfg.WhenUndetected())
+	}
+	if cfg.DensityName() != DensityComfortable {
+		t.Errorf("DensityName() = %q, want the shipped rhythm", cfg.DensityName())
+	}
+	if len(cfg.ThemeFiles) != 0 || cfg.IconTheme != "" || len(cfg.ExtraSchemes) != 0 || cfg.ThemeColors != nil {
+		t.Errorf("absent keys are not empty: %+v", cfg)
+	}
+	out := Location{Path: filepath.Join(t.TempDir(), fileName)}
+	if err := Save(out, cfg); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(out.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range newKeyNames {
+		if strings.Contains(string(raw), k) {
+			t.Errorf("a key the user never said was written into the file anyway (%s):\n%s", k, raw)
+		}
+	}
+}
+
+// newKeyNames is every key added by this batch, spelled as the file spells them.
+var newKeyNames = []string{
+	"theme_when_undetected", "theme_files", "icon_theme", "extra_schemes",
+	"ui_density", "theme_colors", "window_size", "window_min_size", "touch_target_dp",
+}
+
+func TestTheNewKeysSurviveTheFileVerbatim(t *testing.T) {
+	bin := t.TempDir()
+	typed := `{"theme_when_undetected": "dark", "theme_files": ["~/.config/other/settings.ini"],
+	  "icon_theme": "Papirus", "extra_schemes": ["magnet", "x-scheme-handler/myapp", "magnet"],
+	  "ui_density": "compact",
+	  "window_size": [1280, 800], "window_min_size": [800, 600], "touch_target_dp": 36,
+	  "theme_colors": {"bg": "#0d2235", "contrast_bg": "#FFC800"}}`
+	write(t, filepath.Join(bin, fileName), typed)
+	cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
+	if len(notes) != 0 {
+		t.Fatalf("a legal file needed no notes: %v", notes)
+	}
+	if cfg.WhenUndetected() != "dark" || cfg.DensityName() != "compact" || cfg.IconTheme != "Papirus" {
+		t.Errorf("the words did not survive: %+v", cfg)
+	}
+	if len(cfg.ThemeFiles) != 1 || cfg.ThemeFiles[0] != "~/.config/other/settings.ini" {
+		t.Errorf("theme_files = %v", cfg.ThemeFiles)
+	}
+	// The scheme list is stored EXACTLY as written, duplicates and all: the
+	// normalisation is internal/ui's job, and a Save that tidied the user's
+	// file would be a Save that rewrote lines nobody changed.
+	if len(cfg.ExtraSchemes) != 3 || cfg.ExtraSchemes[1] != "x-scheme-handler/myapp" {
+		t.Errorf("extra_schemes = %v, want the file's own three entries", cfg.ExtraSchemes)
+	}
+	if got := cfg.StartSize(); got != (Size{W: 1280, H: 800}) {
+		t.Errorf("StartSize() = %+v", got)
+	}
+	if got := cfg.MinimumSize(); got != (Size{W: 800, H: 600}) {
+		t.Errorf("MinimumSize() = %+v", got)
+	}
+	if got := cfg.FingerDP(); got != 36 {
+		t.Errorf("FingerDP() = %d, want the file's 36", got)
+	}
+	if len(cfg.ThemeColors) != 2 || cfg.ThemeColors["contrast_bg"] != "#FFC800" {
+		t.Errorf("theme_colors = %v, want the file's own spellings", cfg.ThemeColors)
+	}
+
+	// And back out again, unchanged: the round trip is what makes a hand-edited
+	// value safe to keep.
+	out := Location{Path: filepath.Join(t.TempDir(), fileName)}
+	if err := Save(out, cfg); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(out.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	for _, want := range []string{
+		`"theme_when_undetected": "dark"`, `"~/.config/other/settings.ini"`, `"Papirus"`,
+		`"magnet"`, `"x-scheme-handler/myapp"`, `"ui_density": "compact"`,
+		`"window_size": [`, `1280`, `800`, `"touch_target_dp": 36`,
+		`"#0d2235"`, `"#FFC800"`, // the user's capitalisation, kept
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the rewritten file lost %s:\n%s", want, s)
+		}
+	}
+	// A palette patch is a patch: writing the file back must not expand it into
+	// the merged palette it produced.
+	if strings.Contains(s, `"contrast_fg"`) || strings.Count(s, `"bg"`) > 1 {
+		t.Errorf("theme_colors was expanded into a whole palette:\n%s", s)
+	}
+}
+
+func TestTheNewWordKeysAreRepairedAndSaid(t *testing.T) {
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, fileName),
+		`{"theme_when_undetected": "papaya", "ui_density": "roomy"}`)
+	cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
+	if cfg.WhenUndetected() != ThemeWhenUndetectedDefault {
+		t.Errorf("an unsayable colour became %q, want the shipped light", cfg.WhenUndetected())
+	}
+	if cfg.DensityName() != DensityDefault {
+		t.Errorf("an unsayable rhythm became %q, want the shipped comfortable", cfg.DensityName())
+	}
+	joined := strings.Join(notes, "\n")
+	for _, want := range []string{"theme_when_undetected", "papaya", "ui_density", "roomy"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("no note names %s:\n%s", want, joined)
+		}
+	}
+	if len(notes) != 2 {
+		t.Errorf("%d notes, want one per repaired key: %v", len(notes), notes)
+	}
+	// Forgiving on the way in, canonical on the way out, like `theme`.
+	bin2 := t.TempDir()
+	write(t, filepath.Join(bin2, fileName), `{"theme_when_undetected": " Dark ", "ui_density": "COMPACT"}`)
+	cfg2, notes2, _ := LoadFrom(unrootedEnv(), bin2, t.TempDir())
+	if len(notes2) != 0 {
+		t.Errorf("a spelled-differently-but-legal file needed notes: %v", notes2)
+	}
+	if cfg2.WhenUndetected() != "dark" || cfg2.DensityName() != "compact" {
+		t.Errorf("normalisation failed: %+v", cfg2)
+	}
+}
+
+// TestWindowSizeAbsentIsTheOldHardCodedNumbers pins the promise the README
+// makes: the shipped pair is exactly what cmd/zen-def used to pass, so a build
+// that never saw the file opens the same window.
+func TestWindowSizeAbsentIsTheOldHardCodedNumbers(t *testing.T) {
+	if got, want := WindowSizeDefault(), (Size{W: 1100, H: 720}); got != want {
+		t.Errorf("WindowSizeDefault() = %+v, want the number main used to hard-code %+v", got, want)
+	}
+	if got, want := WindowMinSizeDefault(), (Size{W: 760, H: 480}); got != want {
+		t.Errorf("WindowMinSizeDefault() = %+v, want %+v", got, want)
+	}
+	if TouchTargetDefault != 28 {
+		t.Errorf("TouchTargetDefault = %d, want 28", TouchTargetDefault)
+	}
+	cfg, notes, _ := LoadFrom(unrootedEnv(), t.TempDir(), t.TempDir()) // no file at all
+	if got := cfg.StartSize(); got != WindowSizeDefault() {
+		t.Errorf("StartSize() = %+v, want the shipped %+v", got, WindowSizeDefault())
+	}
+	if got := cfg.MinimumSize(); got != WindowMinSizeDefault() {
+		t.Errorf("MinimumSize() = %+v, want the shipped %+v", got, WindowMinSizeDefault())
+	}
+	if got := cfg.FingerDP(); got != 28 {
+		t.Errorf("FingerDP() = %d, want 28", got)
+	}
+	if len(notes) != 0 {
+		t.Errorf("an absent key produced notes: %v", notes)
+	}
+}
+
+func TestWindowSizeIsClampedAndSaid(t *testing.T) {
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, fileName),
+		`{"window_size": [100, 100], "window_min_size": [99999, 99999], "touch_target_dp": 200}`)
+	cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
+	if got := cfg.StartSize(); got != (Size{W: WindowMinWidth, H: WindowMinHeight}) {
+		t.Errorf("a too-small window became %+v, want clamped to the %dx%d floor", got, WindowMinWidth, WindowMinHeight)
+	}
+	if got := cfg.MinimumSize(); got != (Size{W: WindowMaxWidth, H: WindowMaxHeight}) {
+		t.Errorf("a too-large minimum became %+v, want the ceiling", got)
+	}
+	if got := cfg.FingerDP(); got != TouchTargetMax {
+		t.Errorf("FingerDP() = %d, want the %d ceiling", got, TouchTargetMax)
+	}
+	if len(notes) != 3 {
+		t.Fatalf("%d notes, want one per clamped key: %v", len(notes), notes)
+	}
+	joined := strings.Join(notes, "\n")
+	for _, k := range []string{"window_size", "window_min_size", "touch_target_dp"} {
+		if !strings.Contains(joined, k) {
+			t.Errorf("no note names %s:\n%s", k, joined)
+		}
+	}
+}
+
+// TestWindowSizeWrongShapeIsANoteNotACrashOrALoss: the file still means what it
+// said about the OTHER keys, because a Size that cannot be read repairs itself
+// instead of taking the whole settings file down with it.
+func TestWindowSizeWrongShapeIsANoteNotACrashOrALoss(t *testing.T) {
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, fileName),
+		`{"zoom": 1.5, "window_size": "big", "window_min_size": [700], "touch_target_dp": "wide"}`)
+	cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
+	if cfg.Zoom != 1.5 {
+		t.Errorf("the rest of the file was lost to a mistyped size: zoom = %v", cfg.Zoom)
+	}
+	if got := cfg.StartSize(); got != WindowSizeDefault() {
+		t.Errorf(`"big" became %+v, want the shipped pair`, got)
+	}
+	if got := cfg.MinimumSize(); got != WindowMinSizeDefault() {
+		t.Errorf("[700] became %+v, want the shipped pair", got)
+	}
+	if got := cfg.FingerDP(); got != TouchTargetDefault {
+		t.Errorf(`"wide" became %d, want the shipped 28`, got)
+	}
+	joined := strings.Join(notes, "\n")
+	for _, k := range []string{"window_size", "window_min_size", "touch_target_dp"} {
+		if !strings.Contains(joined, k) {
+			t.Errorf("no note names %s:\n%s", k, joined)
+		}
+	}
+	// A repaired value writes back as the repair, never as the broken shape.
+	out := Location{Path: filepath.Join(t.TempDir(), fileName)}
+	if err := Save(out, cfg); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(out.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"big"`) || strings.Contains(string(raw), `"wide"`) {
+		t.Errorf("the broken shapes were written back:\n%s", raw)
+	}
+}

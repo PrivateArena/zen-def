@@ -531,19 +531,19 @@ func TestStaleCatalogDeliveryIsDropped(t *testing.T) {
 	}
 	m.reloadCatalog() // what a write does: a fresh scan, a new generation
 	// The startup goroutine's delivery, now stale: it carries no apps.
-	m.post(Msg{Gen: m.gen - 1, Kind: MsgApps, Apps: nil})
+	m.post(loadSnapshot{}, Msg{Gen: m.gen - 1, Kind: MsgApps, Apps: nil})
 	m.Drain()
 	if got := len(m.Apps()); got != fresh {
 		t.Errorf("a stale delivery replaced the fresh catalog: %d rows, want %d", got, fresh)
 	}
 	// A delivery from the current generation still applies, or the guard would
 	// simply switch the catalog off.
-	m.post(Msg{Gen: m.gen, Kind: MsgApps, Apps: m.Apps()[:1]})
+	m.post(loadSnapshot{}, Msg{Gen: m.gen, Kind: MsgApps, Apps: m.Apps()[:1]})
 	m.Drain()
 	if got := len(m.Apps()); got != 1 {
 		t.Errorf("a current-generation delivery was dropped too: %d rows", got)
 	}
-	m.post(Msg{Gen: m.gen, Kind: MsgApps, Apps: nil})
+	m.post(loadSnapshot{}, Msg{Gen: m.gen, Kind: MsgApps, Apps: nil})
 	m.Drain()
 }
 

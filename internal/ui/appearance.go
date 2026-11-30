@@ -14,9 +14,14 @@ package ui
 // wrong the moment the page is dark.
 
 import (
+	"fmt"
 	"image/color"
+	"sort"
+	"strconv"
+	"strings"
 
 	"zen-def/internal/config"
+	"zen-def/internal/xdg"
 )
 
 // pal is one lightness of the app's colour set. It is a value, not a pointer:
@@ -213,6 +218,146 @@ func palNamed(name string) pal {
 		return p
 	}
 	return lightPal
+}
+
+// --------------------------------------------------------- patched palettes ---
+
+// colourPatch is the settings file's `theme_colors`, parsed: the name of a
+// palette field, and the colour the user asked that field to wear. It is built
+// ONCE, at settings load, because a key the file spelled wrong is a note the
+// user should read once rather than one the frame would reprint every frame.
+type colourPatch map[string]color.NRGBA
+
+// palColours is the ONE list of patchable colours: one entry per colour field
+// of pal, keyed by that field's own name in the spelling the settings file
+// uses (snake_case), and applied by a setter that touches exactly that field.
+// appearance_test.go asserts the set against the struct itself and against the
+// list the README prints, so the three cannot drift apart — and a palette field
+// added without a line here is a failing test, not an unpatchable colour.
+var palColours = map[string]func(*pal, color.NRGBA){
+	"bg":          func(p *pal, c color.NRGBA) { p.bg = c },
+	"fg":          func(p *pal, c color.NRGBA) { p.fg = c },
+	"contrast_bg": func(p *pal, c color.NRGBA) { p.contrastBg = c },
+	"contrast_fg": func(p *pal, c color.NRGBA) { p.contrastFg = c },
+	"warn":        func(p *pal, c color.NRGBA) { p.warn = c },
+	"err":         func(p *pal, c color.NRGBA) { p.err = c },
+	"ok":          func(p *pal, c color.NRGBA) { p.ok = c },
+	"card":        func(p *pal, c color.NRGBA) { p.card = c },
+	"plate":       func(p *pal, c color.NRGBA) { p.plate = c },
+	"scrim":       func(p *pal, c color.NRGBA) { p.scrim = c },
+	"fade":        func(p *pal, c color.NRGBA) { p.fade = c },
+}
+
+// palColourNames is every key of palColours, sorted: what a note lists and what
+// a test compares the README against.
+func palColourNames() []string {
+	out := make([]string, 0, len(palColours))
+	for k := range palColours {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// parseColourPatch reads the settings file's `theme_colors` into a patch, and
+// returns one note per entry zen-def will not wear. Two ways to fail, and both
+// are said in the same words:
+//
+//   - a key that is not a palette field ("background", or "contrastBg" spelled
+//     the Go way) — the shipped colour of that field stays, and the note names
+//     the key the file actually used;
+//   - a value that is not a colour (no '#', the wrong length, a hex digit that
+//     is not one) — and the field is left ALONE rather than half-written, which
+//     is why #0d22 is refused instead of becoming a pale blue nobody typed.
+//
+// A valid entry is applied even when its neighbour is broken: the promise is
+// per field, and losing three good colours to one typo would be the silent
+// behaviour change this whole file exists to prevent.
+func parseColourPatch(in map[string]string, notes []string) (colourPatch, []string) {
+	out := colourPatch{}
+	for _, k := range sortedKeys(in) {
+		if _, ok := palColours[k]; !ok {
+			notes = append(notes, fmt.Sprintf("settings: theme_colors says %q, which is not a palette colour "+
+				"(the names are %s); that colour keeps the palette's own", k, strings.Join(palColourNames(), ", ")))
+			continue
+		}
+		c, ok := parseHexColour(in[k])
+		if !ok {
+			notes = append(notes, fmt.Sprintf("settings: theme_colors %q is %q, not a colour: "+
+				"write #rgb, #rrggbb or #rrggbbaa; %s keeps the palette's own", k, in[k], k))
+			continue
+		}
+		out[k] = c // palColours[k] is applied by pal.patched, which owns the order
+	}
+	return out, notes
+}
+
+// patched puts the user's colours over a palette. It is the ONLY place a
+// shipped set is modified, and it modifies the BASES: every derived surface
+// (selRow, roleChipActive, warnStrip, …) is a method that mixes the fields
+// below, so it moves with the patch without a line of code that knows a patch
+// happened. An empty patch is the palette, byte for byte.
+//
+// One flag IS re-derived, and only when the patch touches the field it is
+// about: `dark` is what Model.Dark() and the startup notes quote back, so a key
+// that paints a light page onto a profile called dark must not be able to make
+// the note lie. It uses the house rule (xdg.IsDarkRGB — the same one the letter
+// badges and the KDE colour table are answered by), and on the shipped palettes
+// it agrees with the flag they were written with, which is what
+// TestThemeColorsShipsThePalettesUntouched pins.
+func (p pal) patched(c colourPatch) pal {
+	for k, col := range c {
+		if set, ok := palColours[k]; ok {
+			set(&p, col)
+		}
+	}
+	if _, painted := c["bg"]; painted {
+		p.dark = xdg.IsDarkRGB(p.bg.R, p.bg.G, p.bg.B)
+	}
+	return p
+}
+
+// parseHexColour reads #rgb, #rrggbb and #rrggbbaa, either case of either.
+// The alpha of the short and long forms is opaque; #rrggbbaa is the only
+// spelling that can paint a translucent scrim, which is why it is accepted.
+func parseHexColour(s string) (color.NRGBA, bool) {
+	s = strings.TrimSpace(s)
+	if len(s) < 2 || s[0] != '#' {
+		return color.NRGBA{}, false
+	}
+	hex := s[1:]
+	switch len(hex) {
+	case 3: // #rgb, each digit doubled
+		hex = string([]byte{hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]})
+	case 6, 8:
+	default:
+		// #rgba and #rrggbbdda are NOT accepted: a truncated #rrggbb (the
+		// mistake a hand-edit actually makes) must be refused, not quietly
+		// re-read as a colour with an alpha nobody typed.
+		return color.NRGBA{}, false
+	}
+	v, err := strconv.ParseUint(hex, 16, 32)
+	if err != nil {
+		return color.NRGBA{}, false
+	}
+	c := color.NRGBA{A: 0xff}
+	if len(hex) == 8 {
+		c = color.NRGBA{R: uint8(v >> 24), G: uint8(v >> 16), B: uint8(v >> 8), A: uint8(v)}
+		return c, true
+	}
+	c.R, c.G, c.B = uint8(v>>16), uint8(v>>8), uint8(v)
+	return c, true
+}
+
+// sortedKeys is the determinism of a map the user wrote: the same file must
+// produce the same notes twice in a row.
+func sortedKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // faded is the house style for secondary text: the foreground, part of the way

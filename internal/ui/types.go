@@ -32,6 +32,7 @@ type typesTab struct {
 	// pal is the frame's colour set; listScroll and detailsScroll spend the
 	// configured wheel multiplier on the two lists.
 	pal           pal
+	dens          density
 	listScroll    scroller
 	detailsScroll scroller
 
@@ -58,13 +59,15 @@ type typesTab struct {
 type roleKey struct{ r mime.Role }
 
 // The row icon, the candidate icon, the row font, the nickname column and
-// the list's share/minimum width are density values now (density.go): the
-// names live once, with the config key that will scale them.
+// the list's share/minimum width are density values (density.go): the names
+// live once, `ui_density` picks the preset, and layout.go's propagate hands the
+// chosen numbers to this tab — no site reads a package-level default.
 
 // shareWidth is the list's share percent of px, never below the minimum and
-// never above what is there.
-func shareWidth(px, minpx int) int {
-	w := px * dens.listSharePct / 100
+// never above what is there. The rhythm is an argument, not a global: it is the
+// frame's propagate that decides the numbers (density.go).
+func shareWidth(d density, px, minpx int) int {
+	w := px * d.listSharePct / 100
 	if w < minpx && px > minpx {
 		w = minpx
 	}
@@ -141,7 +144,7 @@ func (t *typesTab) roleStrip(gtx layout.Context, th *material.Theme, m *Model) l
 		})
 	}
 	widths := t.stripWidths
-	if sig := stripSignature(roles, gtx.Metric); sig != t.stripSig || len(widths) != len(roles) {
+	if sig := stripSignature(roles, gtx.Metric, t.dens); sig != t.stripSig || len(widths) != len(roles) {
 		widths = measureWidths(gtx, visual)
 		t.stripSig, t.stripWidths = sig, widths
 	}
@@ -201,10 +204,11 @@ func (t *typesTab) roleChip(gtx layout.Context, th *material.Theme, r RoleEntry,
 		bg = t.pal.roleChipActive()
 		border = th.Palette.ContrastBg
 	}
-	return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(3), Right: unit.Dp(3)}.Layout(gtx,
+	inset := unit.Dp(t.dens.chipInsetDp)
+	return layout.Inset{Top: inset, Bottom: inset, Left: inset, Right: inset}.Layout(gtx,
 		func(gtx layout.Context) layout.Dimensions {
 			macro := op.Record(gtx.Ops)
-			dims := layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			dims := layout.UniformInset(unit.Dp(t.dens.chipPadDp)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				sub := r.Current
 				switch {
 				case sub != "":
@@ -232,10 +236,10 @@ func (t *typesTab) roleChip(gtx layout.Context, th *material.Theme, r RoleEntry,
 				)
 			})
 			call := macro.Stop()
-			fillRounded(gtx, image.Rectangle{Max: dims.Size}, gtx.Dp(unit.Dp(5)), border)
+			fillRounded(gtx, image.Rectangle{Max: dims.Size}, gtx.Dp(unit.Dp(t.dens.chipRingDp)), border)
 			pad := gtx.Dp(unit.Dp(1))
 			fillRounded(gtx, image.Rectangle{
-				Min: image.Pt(pad, pad), Max: image.Pt(dims.Size.X-pad, dims.Size.Y-pad)}, gtx.Dp(unit.Dp(4)), bg)
+				Min: image.Pt(pad, pad), Max: image.Pt(dims.Size.X-pad, dims.Size.Y-pad)}, gtx.Dp(unit.Dp(t.dens.chipCornerDp)), bg)
 			call.Add(gtx.Ops)
 			return dims
 		})
@@ -243,12 +247,27 @@ func (t *typesTab) roleChip(gtx layout.Context, th *material.Theme, r RoleEntry,
 
 // stripSignature names the state the measured widths belong to: the buttons,
 // their text (the label and the caption the sub line prints, both decided in
-// rolesList) and the two device ratios that turn a font size into pixels.
-func stripSignature(roles []RoleEntry, met unit.Metric) string {
+// rolesList), the two device ratios that turn a font size into pixels, and the
+// rhythm the chip is inset and rounded with.
+//
+// The density is in the key because gtx.Metric does NOT carry it: `ui_density`
+// changes a chip's box (chipInsetDp, chipPadDp, chipCornerDp) while every
+// pixels-per-dp ratio stays where the window manager put it. A signature that
+// hashed only the Metric would keep comfortable widths for a compact panel,
+// and flowRows would then pack a row of chips that no longer fit — the failure
+// mode is invisible, so the input is named here and pinned by a test.
+func stripSignature(roles []RoleEntry, met unit.Metric, d density) string {
 	var b strings.Builder
 	b.WriteString(strconv.FormatFloat(float64(met.PxPerDp), 'g', -1, 32))
 	b.WriteByte('/')
 	b.WriteString(strconv.FormatFloat(float64(met.PxPerSp), 'g', -1, 32))
+	b.WriteString("/" + d.name)
+	b.WriteByte(':')
+	b.WriteString(strconv.Itoa(d.chipInsetDp))
+	b.WriteByte(',')
+	b.WriteString(strconv.Itoa(d.chipPadDp))
+	b.WriteByte(',')
+	b.WriteString(strconv.Itoa(d.chipCornerDp))
 	for _, r := range roles {
 		b.WriteByte(';')
 		b.WriteString(r.Label)
@@ -397,7 +416,7 @@ func (t *typesTab) typeList(gtx layout.Context, th *material.Theme, m *Model, ic
 	rows := m.Rows()
 	t.list.Axis = layout.Vertical
 	inset := gtx.Dp(unit.Dp(8))
-	wide := shareWidth(gtx.Constraints.Max.X-2*inset, gtx.Dp(unit.Dp(dens.listMinDp)))
+	wide := shareWidth(t.dens, gtx.Constraints.Max.X-2*inset, gtx.Dp(unit.Dp(t.dens.listMinDp)))
 	return layout.Inset{Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = wide
 		gtx.Constraints.Max.X = wide
@@ -426,19 +445,19 @@ func (t *typesTab) row(gtx layout.Context, th *material.Theme, m *Model, icons *
 		dims := layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return icons.icon(gtx, th, m, t.iconOf(r), gtx.Dp(unit.Dp(dens.iconRowPx)))
+					return icons.icon(gtx, th, m, t.iconOf(r), gtx.Dp(unit.Dp(t.dens.iconRowPx)))
 				})
 			}),
-			layout.Rigid(fixedWidth(gtx.Dp(unit.Dp(dens.nickColDp)), material.Body2(th, r.Nickname).Layout)),
+			layout.Rigid(fixedWidth(gtx.Dp(unit.Dp(t.dens.nickColDp)), material.Body2(th, r.Nickname).Layout)),
 			layout.Flexed(1.1, func(gtx layout.Context) layout.Dimensions {
 				l := material.Body1(th, r.Display)
-				l.TextSize = unit.Sp(dens.rowFontSp)
+				l.TextSize = unit.Sp(t.dens.rowFontSp)
 				l.Color = t.pal.faded(0.55)
 				return layout.UniformInset(unit.Dp(4)).Layout(gtx, l.Layout)
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				l := material.Body1(th, r.Default)
-				l.TextSize = unit.Sp(dens.rowFontSp)
+				l.TextSize = unit.Sp(t.dens.rowFontSp)
 				l.Alignment = text.End
 				if r.Explicit == "" {
 					l.Color = t.pal.faded(0.45)
@@ -595,7 +614,7 @@ func (t *typesTab) candidate(gtx layout.Context, th *material.Theme, m *Model, i
 				return layout.UniformInset(unit.Dp(4)).Layout(gtx, l.Layout)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return icons.icon(gtx, th, m, c.ID, gtx.Dp(unit.Dp(dens.iconDetailPx)))
+				return icons.icon(gtx, th, m, c.ID, gtx.Dp(unit.Dp(t.dens.iconDetailPx)))
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {

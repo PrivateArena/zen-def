@@ -31,6 +31,10 @@ import (
 // map and -race stays clean.
 type IconIndex struct {
 	env xdg.Env
+	// theme is the icon theme the scan was told to prefer ("" = whatever the
+	// GTK settings answer). It is kept so a caller can ask what was searched;
+	// the Env itself is never modified.
+	theme string
 
 	mu    sync.RWMutex
 	flat  map[string]string         // lowercase name → path (non-sized layouts, first dir wins)
@@ -43,11 +47,22 @@ type IconIndex struct {
 
 // NewIconIndex starts building the index over e.IconDirs() in a background
 // goroutine. It performs no IO itself beyond launching the scan.
-func NewIconIndex(e xdg.Env) *IconIndex {
-	ix := &IconIndex{env: e, done: make(chan struct{})}
+func NewIconIndex(e xdg.Env) *IconIndex { return NewIconIndexTheme(e, "") }
+
+// NewIconIndexTheme is NewIconIndex with the icon theme NAMED instead of
+// detected: theme is the settings file's `icon_theme`, "" is today's
+// detection. The name travels as an argument (internal/desktop must not
+// import internal/config), and it reaches the lookup through the Env's own
+// query, e.IconDirsTheme.
+func NewIconIndexTheme(e xdg.Env, theme string) *IconIndex {
+	ix := &IconIndex{env: e, theme: theme, done: make(chan struct{})}
 	go ix.build()
 	return ix
 }
+
+// Theme is the icon theme the index prefers: "" when it detects one from the
+// desktop's settings, otherwise the name the caller passed.
+func (ix *IconIndex) Theme() string { return ix.theme }
 
 // Wait blocks until the initial scan has finished.
 func (ix *IconIndex) Wait() { <-ix.done }
@@ -73,7 +88,7 @@ func (ix *IconIndex) build() {
 	sized := map[string]map[int]string{}
 	seen := map[string]bool{}
 	dirs := 0
-	for _, root := range ix.env.IconDirs() {
+	for _, root := range ix.env.IconDirsTheme(ix.theme) {
 		if seen[root] {
 			continue
 		}

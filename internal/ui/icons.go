@@ -36,21 +36,26 @@ type iconCache struct {
 	by     map[string]paint.ImageOp
 	failed map[string]bool
 	order  []string
-	max    int
 	// pal is the frame's colour set: the plate behind an icon has to be a
 	// different grey in a dark window, and it is decided once per theme here.
 	pal pal
+	// dens is the frame's rhythm, handed over by layout.go's propagate like
+	// the palette: the cap is a density value, so the cache follows the
+	// settings file rather than a package-level default.
+	dens density
 }
 
-// The cache cap is a density value now (density.go): the plan's §5.5 "LRU-ish
-// cache capped (say 300 images)".
+// The cache cap is a density value (density.go): the plan's §5.5 "LRU-ish cache
+// capped (say 300 images)". Both presets cap it the same today — a tighter
+// window does not need a smaller decode cache — but it is ONE number owned by
+// the rhythm, so a preset that wants a different cap says it in density.go.
 
 // newIconCache returns an empty cache. Decoding happens on first draw.
 func newIconCache() *iconCache {
 	return &iconCache{
 		by:     map[string]paint.ImageOp{},
 		failed: map[string]bool{},
-		max:    dens.iconCacheMax,
+		dens:   defaultDensity(),
 	}
 }
 
@@ -72,7 +77,7 @@ func (c *iconCache) image(path string) (paint.ImageOp, bool) {
 		c.failed[path] = true
 		return paint.ImageOp{}, false
 	}
-	if len(c.by) >= c.max {
+	if len(c.by) >= c.limit() {
 		c.evict()
 	}
 	o := paint.NewImageOp(img)
@@ -85,7 +90,7 @@ func (c *iconCache) image(path string) (paint.ImageOp, bool) {
 // than one-at-a-time, and the entries it drops are the ones a scrolling user
 // has passed.
 func (c *iconCache) evict() {
-	n := c.max / 4
+	n := c.limit() / 4
 	if n > len(c.order) {
 		n = len(c.order)
 	}
@@ -94,6 +99,11 @@ func (c *iconCache) evict() {
 	}
 	c.order = append([]string(nil), c.order[n:]...)
 }
+
+// limit is the cap the frame's rhythm asks for: propagate hands this cache the
+// same density every widget is drawn with, so the number is read where it is
+// spent rather than copied into a field at construction.
+func (c *iconCache) limit() int { return c.dens.iconCacheMax }
 
 // decode reads one raster. os.ReadFile is a read: the single-writer gate is
 // about mutations, and this package never writes (plan §4).

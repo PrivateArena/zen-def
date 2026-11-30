@@ -141,6 +141,12 @@ type Extra struct {
 	// settings-defined roles are the SOURCE for those rows, so a bundled
 	// scheme handler is never "not in the system database".
 	RoleSchemes []Type
+	// UserSchemes is every scheme the settings file's `extra_schemes` list
+	// named, normalised to its x-scheme-handler/ spelling by internal/ui (the
+	// caller that read the file). It gets its OWN source bit, not srcScheme:
+	// a scheme the user seeded must never be reported as one a role bundled,
+	// the same provenance rule the layer kinds follow everywhere else.
+	UserSchemes []Type
 }
 
 // Report is what Load found on the way: never fatal, always printable
@@ -232,12 +238,13 @@ func LoadStd(e xdg.Env) (*DB, Report) { return Load(e, Extra{}) }
 type entrySource uint8
 
 const (
-	srcTypes    entrySource = 1 << iota // listed in the types file
-	srcGlobs                            // a glob points at it
-	srcScheme                           // builtinSchemes
-	srcRegistry                         // Extra.RegistryKeys
-	srcApps                             // Extra.AppTypes
-	srcSeed                             // builtinExts fallback table
+	srcTypes      entrySource = 1 << iota // listed in the types file
+	srcGlobs                              // a glob points at it
+	srcScheme                             // builtinSchemes
+	srcRegistry                           // Extra.RegistryKeys
+	srcApps                               // Extra.AppTypes
+	srcSeed                               // builtinExts fallback table
+	srcUserScheme                         // Extra.UserSchemes (`extra_schemes`)
 )
 
 type entry struct {
@@ -327,6 +334,15 @@ func loadDirs(dirs []string, x Extra) (*DB, Report) {
 	for _, t := range x.RoleSchemes {
 		if !d.add(Normalize(t), srcScheme) {
 			badSeed(&rep, "role scheme type", t)
+		}
+	}
+	// The settings file's own schemes join the same way, under their own bit:
+	// a row the user asked for is not a row a role promised, and the note that
+	// says which of the two named a type has to be able to tell them apart.
+	for _, t := range x.UserSchemes {
+		if !d.add(Normalize(t), srcUserScheme) {
+			badSeed(&rep, "extra scheme", t)
+			rep.Notes = append(rep.Notes, "extra_schemes: "+string(t)+" is not a type name, so it has no row")
 		}
 	}
 	for _, t := range x.RegistryKeys {
@@ -517,7 +533,10 @@ func (d *DB) status(t Type) Status {
 	switch {
 	case e.src&(srcTypes|srcGlobs|srcSeed) != 0:
 		return Known
-	case e.src&srcScheme != 0:
+	case e.src&(srcScheme|srcUserScheme) != 0:
+		// A scheme the settings file named reads as the scheme handler it is,
+		// not as a type shared-mime-info has heard of: the STATUS is the honest
+		// answer either way, and the source bit is what tells the two apart.
 		return SchemeOnly
 	case e.src&srcRegistry != 0:
 		return FromRegistryOnly

@@ -715,3 +715,77 @@ func TestIconThemeNewestGTKWins(t *testing.T) {
 		t.Errorf("gtk-3.0 fallback broke: %q", got)
 	}
 }
+
+// TestIconDirsThemeOverridesTheDetection is the `icon_theme` key's whole
+// question: the name arrives as an argument, the GTK settings are not asked,
+// and everything else about the list (user first, hicolor last) is untouched.
+func TestIconDirsThemeOverridesTheDetection(t *testing.T) {
+	const home = "/home/u"
+	root := t.TempDir()
+	mustFile(t, filepath.Join(root, home, ".config", "gtk-4.0", "settings.ini"),
+		"[Settings]\ngtk-icon-theme-name=breeze-dark\n")
+	e := fixtureEnv(t, map[string]string{}, root)
+
+	// Detection, unchanged: the gtk-4.0 theme is the one that is searched.
+	if got := e.IconDirsTheme(""); !eqList(got, e.IconDirs()) {
+		t.Errorf(`IconDirsTheme("") = %v, want IconDirs()`, got)
+	}
+
+	trimmed := func(dirs []string) []string {
+		out := make([]string, len(dirs))
+		for i, p := range dirs {
+			out[i] = strings.TrimPrefix(p, root)
+		}
+		return out
+	}
+	want := []string{
+		"/home/u/.local/share/icons/hicolor",
+		"/home/u/.local/share/icons/Papirus", // the override, user then system
+		"/usr/local/share/icons/Papirus",
+		"/usr/share/icons/Papirus",
+		"/home/u/.local/share/pixmaps",
+		"/usr/local/share/pixmaps",
+		"/usr/share/pixmaps",
+		"/usr/local/share/icons/hicolor",
+		"/usr/share/icons/hicolor",
+	}
+	failList(t, "IconDirsTheme(Papirus)", trimmed(e.IconDirsTheme("Papirus")), want)
+
+	// The detected theme is gone from the list: an override replaces it, it
+	// does not extend it.
+	for _, p := range e.IconDirsTheme("Papirus") {
+		if strings.Contains(p, "breeze-dark") {
+			t.Errorf("the detected theme leaked into the override list: %q", p)
+		}
+	}
+}
+
+// TestHasIconThemeAsksTheQuestionANoteHasToAnswer is the startup note's
+// precondition: a theme is installed when one of the directories it would be
+// searched in holds the index.theme that describes it.
+func TestHasIconThemeAsksTheQuestionANoteHasToAnswer(t *testing.T) {
+	root := t.TempDir()
+	e := fixtureEnv(t, map[string]string{}, root)
+
+	if e.HasIconTheme("Papirus") {
+		t.Error("an empty fixture has no Papirus")
+	}
+	// A directory that is not a theme (no index.theme) is not a theme.
+	mustFile(t, filepath.Join(root, "/home/u/.local/share/icons/Papirus/48x48/apps/foo.png"), "x")
+	if e.HasIconTheme("Papirus") {
+		t.Error("a loose PNG directory answered as an installed theme")
+	}
+	// The file that makes it one, in the system directory rather than the user's.
+	mustFile(t, filepath.Join(root, "/usr/share/icons/Papirus/index.theme"), "[Icon Theme]\nName=Papirus\n")
+	if !e.HasIconTheme("Papirus") {
+		t.Error("Papirus is installed in a data dir the fixture searches, and the probe said no")
+	}
+	// IconThemeDirs is the list the note prints, and it is the same slots
+	// IconDirsTheme puts the theme in.
+	want := []string{"/home/u/.local/share/icons/Papirus", "/usr/local/share/icons/Papirus", "/usr/share/icons/Papirus"}
+	got := make([]string, 0, 3)
+	for _, p := range e.IconThemeDirs("Papirus") {
+		got = append(got, strings.TrimPrefix(p, root))
+	}
+	failList(t, "IconThemeDirs", got, want)
+}

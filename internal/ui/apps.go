@@ -25,6 +25,7 @@ type appsTab struct {
 	// pal is the frame's colour set; the two scrollers spend the configured
 	// wheel multiplier on the two lists.
 	pal          pal
+	dens         density
 	listScroll   scroller
 	detailScroll scroller
 
@@ -151,7 +152,7 @@ func (a *appsTab) listCol(gtx layout.Context, th *material.Theme, m *Model, icon
 	rows := m.AppRows()
 	a.list.Axis = layout.Vertical
 	inset := gtx.Dp(unit.Dp(8))
-	wide := shareWidth(gtx.Constraints.Max.X-2*inset, gtx.Dp(unit.Dp(dens.listMinDp)))
+	wide := shareWidth(a.dens, gtx.Constraints.Max.X-2*inset, gtx.Dp(unit.Dp(a.dens.listMinDp)))
 	return layout.Inset{Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = wide
 		gtx.Constraints.Max.X = wide
@@ -177,7 +178,7 @@ func (a *appsTab) row(gtx layout.Context, th *material.Theme, m *Model, icons *i
 		dims := layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return icons.icon(gtx, th, m, r.ID, gtx.Dp(unit.Dp(dens.iconRowPx)))
+					return icons.icon(gtx, th, m, r.ID, gtx.Dp(unit.Dp(a.dens.iconRowPx)))
 				})
 			}),
 			layout.Flexed(1.2, func(gtx layout.Context) layout.Dimensions {
@@ -185,7 +186,7 @@ func (a *appsTab) row(gtx layout.Context, th *material.Theme, m *Model, icons *i
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							l := material.Body1(th, r.Name)
-							l.TextSize = unit.Sp(dens.rowFontSp)
+							l.TextSize = unit.Sp(a.dens.rowFontSp)
 							return l.Layout(gtx)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {

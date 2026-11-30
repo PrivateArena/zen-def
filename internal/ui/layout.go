@@ -29,6 +29,10 @@ type UI struct {
 	// per frame from the model's decision (Model.ThemeName) and handed to every
 	// widget so no drawing code has to ask which theme it is or why.
 	pal pal
+	// dens is the same trick for the rhythm (Model.Density): the frame decides
+	// once, every widget prints the numbers it was given, and no site reads a
+	// package-level default.
+	dens density
 
 	tabs  [2]widget.Clickable
 	types typesTab
@@ -56,13 +60,21 @@ func New(win *app.Window, th *material.Theme, m *Model) *UI {
 	return u
 }
 
-// propagate gives every widget the colour set it will draw with. Called when
-// the frame's scheme changes, never per widget or per box.
-func (u *UI) propagate(p pal) {
-	u.pal = p
-	u.icons.pal = p
-	u.types.pal = p
-	u.apps.pal = p
+// propagate gives every widget the set of decisions it will draw with: the
+// colours, and the rhythm. Called when the frame's scheme changes, never per
+// widget or per box.
+//
+// The palette goes to every widget, because every widget paints. The rhythm
+// goes to the three that SPEND one (the two tabs' rows and lists, and the icon
+// cache's cap); the dialogs carry no density field yet precisely because no
+// line in them reads one — adding the field before the site is the first step
+// of the drift this refactor exists to remove. density.go names the remaining
+// literals and the decision each one still needs.
+func (u *UI) propagate(p pal, d density) {
+	u.pal, u.dens = p, d
+	u.icons.pal, u.icons.dens = p, d
+	u.types.pal, u.types.dens = p, d
+	u.apps.pal, u.apps.dens = p, d
 	u.prev.pal = p
 	u.wiz.pal = p
 	u.wiz.browser.pal = p
@@ -70,14 +82,20 @@ func (u *UI) propagate(p pal) {
 	u.rem.pal = p
 }
 
-// syncTheme is the one place that asks which palette the window wears, and the
-// only writer of the theme's colours.
+// style is the frame's answer for this frame: the palette the model named
+// (with its patch on) and the rhythm it asked for. Split out of syncTheme so
+// the question can be asked without a material theme to paint into.
+func (u *UI) style() (pal, density) { return u.m.palette(), u.m.Density() }
+
+// syncTheme is the one place that asks what the window wears — the palette the
+// model named and the rhythm it asked for — and the only writer of the
+// theme's colours.
 func (u *UI) syncTheme() {
-	p := palNamed(u.m.ThemeName())
-	if p == u.pal {
+	p, d := u.style()
+	if p == u.pal && d.name == u.dens.name {
 		return
 	}
-	u.propagate(p)
+	u.propagate(p, d)
 	u.th.Palette = material.Palette{
 		Bg:         p.bg,
 		Fg:         p.fg,

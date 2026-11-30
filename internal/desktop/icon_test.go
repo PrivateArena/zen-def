@@ -223,3 +223,68 @@ func TestGuessIconOnPortableLayouts(t *testing.T) {
 		t.Errorf("GuessIcon(\"\") = %v, want nil", got)
 	}
 }
+
+// TestIconIndexThemeOverrideWinsOverDetection is the `icon_theme` key spent on
+// a real lookup: the desktop's GTK settings name one theme, the caller names
+// another, and the same icon name resolves in the NAMED theme — through the
+// Env's query, with the Env itself untouched.
+func TestIconIndexThemeOverrideWinsOverDetection(t *testing.T) {
+	root := t.TempDir()
+	// The detection answer and the override each hold the same icon name, so
+	// the only thing that can decide the result is which theme is searched.
+	writeIconFile(t, root, "home/user/.config/gtk-4.0/settings.ini", "[Settings]\ngtk-icon-theme-name=alpha\n")
+	detected := filepath.Join(root, "usr/share/icons/alpha/48x48/apps/shared.png")
+	named := filepath.Join(root, "usr/share/icons/Papirus/48x48/apps/shared.png")
+	writeIconFile(t, root, "usr/share/icons/alpha/48x48/apps/shared.png", "alpha")
+	writeIconFile(t, root, "usr/share/icons/Papirus/48x48/apps/shared.png", "papirus")
+	t.Setenv("HOME", "/home/user")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_CONFIG_DIRS", "/etc/xdg")
+	t.Setenv("XDG_DATA_DIRS", "/usr/share")
+	e := xdg.LoadUnder(root)
+
+	det := NewIconIndexTheme(e, "")
+	det.Wait()
+	if got := det.Get("shared", 48); got != detected {
+		t.Errorf("detected index resolved %q, want the GTK theme's %q", got, detected)
+	}
+	if det.Theme() != "" {
+		t.Errorf("Theme() = %q, want \"\" for a detecting index", det.Theme())
+	}
+
+	ov := NewIconIndexTheme(e, "Papirus")
+	ov.Wait()
+	if got := ov.Get("shared", 48); got != named {
+		t.Errorf("override index resolved %q, want the named theme's %q", got, named)
+	}
+	if ov.Theme() != "Papirus" {
+		t.Errorf("Theme() = %q, want the name the caller passed", ov.Theme())
+	}
+	// The Env the two indexes share still answers its own question: nothing was
+	// stamped onto a value the whole program reads.
+	for _, p := range e.IconDirs() {
+		if strings.Contains(p, "Papirus") {
+			t.Errorf("NewIconIndexTheme mutated the Env it was given: %v", e.IconDirs())
+			break
+		}
+	}
+	// NewIconIndex is the no-override call: today's behaviour, byte for byte.
+	plain := NewIconIndex(e)
+	plain.Wait()
+	if got := plain.Get("shared", 48); got != detected {
+		t.Errorf("NewIconIndex resolved %q, want the detected %q", got, detected)
+	}
+}
+
+// writeIconFile is writeFile with the directories: an icon fixture is a tree.
+func writeIconFile(t *testing.T, root, rel, body string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

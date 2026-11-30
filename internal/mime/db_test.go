@@ -1271,3 +1271,46 @@ func appTypesOf(t *testing.T, dirs []xdg.Layer) []Type {
 	}
 	return out
 }
+
+// TestUniverseIncludesUserSchemes is `extra_schemes`: a scheme the settings
+// file named gets a row of its own, with the status a scheme handler has
+// (SchemeOnly — shared-mime-info has never heard of it, exactly like a
+// built-in one), and under a source bit of its own: a type the USER seeded is
+// never reported as one a ROLE bundled, which is the provenance rule the whole
+// program follows.
+func TestUniverseIncludesUserSchemes(t *testing.T) {
+	e, _ := fixtureEnv(t, nil)
+	d, rep := Load(e, Extra{UserSchemes: []Type{
+		"x-scheme-handler/zenplay", // the prefixed spelling
+		"x-scheme-handler/zenradio",
+		"not-a-type-at-all", // garbage: reported, never a crash
+	}})
+	if len(rep.Notes) == 0 {
+		t.Error("the malformed user scheme produced no note")
+	} else if !strings.Contains(strings.Join(rep.Notes, "\n"), "not-a-type-at-all") {
+		t.Errorf("the note does not name the entry: %v", rep.Notes)
+	}
+	for _, want := range []Type{"x-scheme-handler/zenplay", "x-scheme-handler/zenradio"} {
+		if !d.listable(want, d.entries[want]) {
+			t.Errorf("%s seeded but not a row", want)
+		}
+		if got := d.Status(want); got != SchemeOnly {
+			t.Errorf("Status(%s) = %v, want SchemeOnly", want, got)
+		}
+		if d.Known(want) {
+			t.Errorf("Known(%s) = true: a user seed must not claim shared-mime-info knows it", want)
+		}
+		// The provenance bit is the point: srcUserScheme, and NOT srcScheme.
+		if src := d.entries[want].src; src&srcUserScheme == 0 || src&srcScheme != 0 {
+			t.Errorf("%s came from src=%d: a user seed must not be attributed to a role or a built-in", want, src)
+		}
+	}
+	// A universe with no seed is today's universe: the key changes nothing it
+	// does not name.
+	plain, _ := Load(e, Extra{})
+	for _, want := range []Type{"x-scheme-handler/zenplay", "x-scheme-handler/zenradio"} {
+		if plain.Status(want) != UnknownToSystem {
+			t.Errorf("without the seed %s is %v, want UnknownToSystem", want, plain.Status(want))
+		}
+	}
+}

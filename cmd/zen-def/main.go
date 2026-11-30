@@ -79,17 +79,25 @@ func run() error {
 	w := new(app.Window)
 	// The size and the title are hints; the DPI comes from the window manager
 	// through every FrameEvent's Metric, which is why everything below is
-	// measured in unit.Dp and never in pixels.
+	// measured in unit.Dp and never in pixels. The two sizes and the finger
+	// size are the settings file's (`window_size`, `window_min_size`,
+	// `touch_target_dp`) or, when the file said nothing, the numbers this
+	// function has always passed: config's accessors answer the shipped pair,
+	// so there is no second default to keep in sync here.
+	//
+	// They apply at STARTUP, from the one config.Load this process does: a
+	// running window is not re-sized, which is the same contract `theme` has.
+	start, smallest := cfg.StartSize(), cfg.MinimumSize()
 	w.Option(
 		app.Title(windowTitle),
-		app.Size(unit.Dp(1100), unit.Dp(720)),
-		app.MinSize(unit.Dp(760), unit.Dp(480)),
+		app.Size(unit.Dp(start.W), unit.Dp(start.H)),
+		app.MinSize(unit.Dp(smallest.W), unit.Dp(smallest.H)),
 	)
 
 	// material.NewTheme takes no arguments in v0.10 (F33); fonts come from the
 	// text.Shaper it builds, which loads system fonts, so Thai names render.
 	th := material.NewTheme()
-	th.FingerSize = unit.Dp(28)
+	th.FingerSize = unit.Dp(cfg.FingerDP())
 
 	u := ui.New(w, th, model)
 	// The async loads (application catalog, descriptions, icon index) post to

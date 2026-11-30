@@ -22,7 +22,7 @@ import (
 func TestPropagateReachesEveryWidget(t *testing.T) {
 	f := newFixture(t)
 	u := &UI{m: f.model(t), icons: newIconCache(), wiz: newWizardDialog()}
-	u.propagate(palNamed(config.ThemeCobalt2))
+	u.propagate(palNamed(config.ThemeCobalt2), defaultDensity())
 	for name, got := range map[string]pal{
 		"the frame itself":     u.pal,
 		"the icon cache":       u.icons.pal,

@@ -13,6 +13,7 @@ package ui
 // m.set.cfg here, so "which line of the file decides this?" has one answer.
 
 import (
+	"fmt"
 	"strings"
 
 	"zen-def/internal/config"
@@ -27,9 +28,21 @@ type settings struct {
 	// where is the file a change is written back to — the one that was read,
 	// or the one the search order says should hold it.
 	where config.Location
-	// sysColour is xdg.Env.ColourScheme(): xdg.ColourDark, xdg.ColourLight,
-	// or "" when no readable desktop setting answers the question.
-	sysColour string
+	// colour is the desktop's own answer (colour.Detected: "" on a desktop that
+	// keeps the preference in dconf, which zen-def deliberately never reads)
+	// plus the answer to paint with, which is the same thing until the probes
+	// fall silent and `theme_when_undetected` speaks. It is the ONE colour fact
+	// the Model keeps; ColourScheme and ThemeName are two readings of it.
+	colour xdg.ColourProbe
+	// schemes are the `extra_schemes` entries, normalised to their
+	// x-scheme-handler/ spelling: the value the MIME universe is seeded with.
+	schemes []mime.Type
+	// dens is the layout rhythm the frame propagates (density.go): the one
+	// place the settings file's `ui_density` name becomes numbers.
+	dens density
+	// colours is `theme_colors`, parsed once: the patch every palette the
+	// window might wear is drawn through (Model.palette).
+	colours colourPatch
 }
 
 // SettingsNotes is what the settings load has to say for itself: the file that
@@ -57,16 +70,36 @@ func (m *Model) PinsCustomised() bool { return m.set.cfg.PinsCustomisedFirst() }
 func (m *Model) UnsetDanglingDefault() bool { return m.set.cfg.UnsetsDanglingOnRemove() }
 
 // ColourScheme is the desktop's own answer ("" when it keeps it somewhere
-// zen-def will not look, which is a hint and not an error).
-func (m *Model) ColourScheme() string { return m.set.sysColour }
+// zen-def will not look, which is a hint and not an error). It is never the
+// `theme_when_undetected` fallback: that answer is ThemeName's, and a note that
+// quoted it as "the desktop said" would be lying about the desktop.
+func (m *Model) ColourScheme() string { return m.set.colour.Detected }
+
+// Density is the layout rhythm the frame draws with: the numbers behind the
+// `ui_density` name, resolved once here so no widget has to ask twice (and
+// so the zero-value Model a test builds gets the shipped rhythm, exactly the
+// way roleTable() answers for a Model that never loaded settings).
+func (m *Model) Density() density {
+	if m.set.dens.set {
+		return m.set.dens
+	}
+	return defaultDensity()
+}
+
+// ExtraSchemes is the universe seed the settings file asked for: every entry
+// of `extra_schemes` in its x-scheme-handler/ spelling. It is a value on the
+// Model, not a mutation of the Env or of the MIME package's knowledge, because
+// internal/mime must not import internal/config.
+func (m *Model) ExtraSchemes() []mime.Type { return m.set.schemes }
 
 // ThemeName is the palette the window wears: the configured profile, or — for
 // "auto", and for a settings value that never went through config.sanitise —
-// light or dark as the desktop's own settings file answered.
+// light or dark as the desktop's own settings file answered, falling back to
+// `theme_when_undetected` when nothing readable answered at all.
 func (m *Model) ThemeName() string {
 	switch m.set.cfg.Theme {
 	case config.ThemeAuto, "":
-		if m.set.sysColour == xdg.ColourDark {
+		if m.set.colour.Colour == xdg.ColourDark {
 			return config.ThemeDark
 		}
 		return config.ThemeLight
@@ -78,7 +111,15 @@ func (m *Model) ThemeName() string {
 // setting outranks the desktop, and a profile is as dark as its own bg is —
 // which is why Cobalt2 is dark over a light desktop without this file knowing
 // anything about Cobalt2's colours.
-func (m *Model) Dark() bool { return palNamed(m.ThemeName()).dark }
+func (m *Model) Dark() bool { return m.palette().dark }
+
+// palette is the colour set the window wears: the named palette, with the
+// settings file's `theme_colors` patched over it. It is the ONE answer to that
+// question — Dark(), the frame's propagate and every derived surface go through
+// it — so a patched bg cannot reach the page without also moving the selected
+// row, the chip and the warning strip that mix from it. An absent key is the
+// empty patch, which is the named palette untouched.
+func (m *Model) palette() pal { return palNamed(m.ThemeName()).patched(m.set.colours) }
 
 // SettingsPath is the file a settings change is written to.
 func (m *Model) SettingsPath() string { return m.set.where.Path }
@@ -164,9 +205,35 @@ func zoomShortcut(name string) (dir int, reset bool) {
 // probeColourScheme re-reads the desktop's own answer. Called at startup and on
 // Refresh — zen-def runs no portal client and starts no timer, so a live switch
 // of the desktop theme is picked up by the next Refresh rather than instantly.
+//
+// The settings file's two answers travel INTO the probe as arguments
+// (xdg.ColourOptions): the files to ask before the built-in candidates, and the
+// colour to wear when nothing answers. The Env is never modified.
 func (m *Model) probeColourScheme() {
-	m.set.sysColour = m.env.ColourScheme()
+	m.set.colour = m.env.ProbeColour(xdg.ColourOptions{
+		ExtraFiles:     m.set.cfg.ThemeFiles,
+		WhenUndetected: m.set.cfg.WhenUndetected(),
+	})
 }
+
+// probeIconTheme is the honest half of `icon_theme`: an override that names a
+// theme with no index.theme on this box still renders (the letter badges), but
+// the user is told which directories were searched and which file would fix it
+// — the codebase's habit, and the only answer for a desktop that has the theme
+// under a name zen-def was never told.
+func (m *Model) probeIconTheme() {
+	theme := m.iconTheme()
+	if theme == "" || m.env.HasIconTheme(theme) {
+		return
+	}
+	m.setNotes = append(m.setNotes, "icon_theme = "+theme+" is not an installed icon theme: "+
+		"no index.theme in "+strings.Join(m.env.IconThemeDirs(theme), ", ")+
+		" — the icons fall back to letter badges until that file exists")
+}
+
+// iconTheme is the name the icon lookup should prefer: the settings file's
+// override when it named one, "" (detect) when it did not.
+func (m *Model) iconTheme() string { return strings.TrimSpace(m.set.cfg.IconTheme) }
 
 // applySettings turns what the process read once into the Model's state, and
 // keeps the notes for main to print.
@@ -186,24 +253,47 @@ func (m *Model) applySettings(cfg config.Config, notes []string, where config.Lo
 	// them for the rest of the session. The constructor no longer decides them.
 	m.addAssoc = cfg.AddsAddedAssociations()
 	m.alsoShadow = cfg.AlsoWritesShadow()
+	// The three keys whose value is a fact the Model spends: the scheme seed,
+	// the rhythm and the palette patch. All are resolved once, here, where a
+	// settings key becomes model state; the frame and the loaders only ever
+	// read the result, and what each one refused is kept for the notes below.
+	var repairs []string
+	m.set.schemes, repairs = schemesFromConfig(cfg, repairs)
+	m.set.dens = densityFor(cfg.DensityName())
+	m.set.colours, repairs = parseColourPatch(cfg.ThemeColors, repairs)
 	said := "settings loaded from " + where.String()
 	if !where.Found {
 		said = "no settings file yet; a settings change would be written to " + where.Path
 	}
-	m.setNotes = append([]string{said}, notes...)
+	m.setNotes = append(append([]string{said}, notes...), repairs...)
 
 	m.probeColourScheme()
-	switch c := m.set.sysColour; {
+	m.probeIconTheme()
+	switch c := m.set.colour.Detected; {
 	case c != "":
-		m.setNotes = append(m.setNotes, "the desktop's own settings say "+c+
+		// The file that answered is named, because "the desktop says dark" and
+		// "the file zen-def read says dark" are different promises when the user
+		// is holding a settings file of their own (`theme_files`).
+		fromFile := ""
+		if m.set.colour.Source != "" {
+			fromFile = " in " + m.set.colour.Source
+		}
+		m.setNotes = append(m.setNotes, "the desktop's own settings say "+c+fromFile+
 			", and theme = "+cfg.Theme+" paints the "+m.ThemeName()+" palette ("+darkWord(m.Dark())+")")
 	case cfg.Theme == config.ThemeAuto:
 		// The honest failure of "follow the system": a desktop that keeps the
-		// answer in a database zen-def will not read gets the light window, and
-		// says which file to fix.
+		// answer in a database zen-def will not read gets the colour the
+		// settings file named for exactly that case — light, until the user
+		// says otherwise — and the note names the key that decided as well as
+		// the file that would settle it outright.
+		say, advise := config.ThemeDark, "to say so"
+		if cfg.WhenUndetected() == xdg.ColourDark {
+			say, advise = config.ThemeLight, "to change your mind"
+		}
 		m.setNotes = append(m.setNotes,
-			"nothing readable says whether the desktop is dark, so the window is light: "+
-				"write \"theme\": \"dark\" in "+where.Path+" to say so (the palettes are "+
+			"nothing readable says whether the desktop is dark, so theme_when_undetected = "+
+				cfg.WhenUndetected()+" paints the "+m.ThemeName()+" window: "+
+				"write \"theme\": \""+say+"\" in "+where.Path+" "+advise+" (the palettes are "+
 				strings.Join(config.ThemeProfiles, ", ")+")")
 	default:
 		// A named profile needs no answer from the desktop, and still says what
@@ -222,7 +312,45 @@ func darkWord(dark bool) string {
 	return "light"
 }
 
-// ------------------------------------------------------- the role table ---
+// --------------------------------------------------------- the scheme seed ---
+
+// schemesFromConfig normalises the settings file's `extra_schemes` list into
+// the seed the MIME universe is loaded with, and adds one note per entry it had
+// to refuse. The rules are the ones the README prints:
+//
+//   - "magnet" and "x-scheme-handler/magnet" are the same row, so a bare scheme
+//     gets the prefix and the answer is the prefixed spelling;
+//   - duplicates (in either spelling) collapse to one seed;
+//   - an entry that is empty after trimming is refused, not silently dropped —
+//     a key that says nothing is a typo the user should hear about.
+//
+// A name that is not a valid type at all is NOT refused here: it goes into the
+// seed and internal/mime, which owns the shape test, reports it. This package
+// does not decide what a MIME type is.
+func schemesFromConfig(cfg config.Config, notes []string) ([]mime.Type, []string) {
+	var out []mime.Type
+	seen := map[mime.Type]bool{}
+	for i, raw := range cfg.ExtraSchemes {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			notes = append(notes, fmt.Sprintf("settings: extra_schemes entry #%d is empty, so it seeds nothing"+
+				" (a scheme is \"magnet\" or \"x-scheme-handler/magnet\")", i+1))
+			continue
+		}
+		if !strings.Contains(s, "/") {
+			s = mime.SchemePrefix + s
+		}
+		t := mime.Normalize(mime.Type(s))
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out, notes
+}
+
+// ------------------------------------------------------------- the role table ---
 
 // buildRoles resolves the Common-tasks table from the settings that were just
 // read. It is called once, at startup, because the table is what every role

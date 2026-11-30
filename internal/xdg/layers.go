@@ -409,7 +409,17 @@ func (e Env) MimeDirs() []string {
 // the user hicolor dir, the configured GTK icon theme (user then system),
 // the pixmaps dirs, then the system hicolor dir. Plan D10 keeps this a flat
 // fallback list rather than a theme-inheritance resolver. Rooted.
-func (e Env) IconDirs() []string {
+func (e Env) IconDirs() []string { return e.IconDirsTheme("") }
+
+// IconDirsTheme is IconDirs with the icon theme NAMED instead of detected:
+// "" means "ask the GTK settings, newest toolkit first", which is every call
+// that existed before the `icon_theme` key. The name arrives as an argument
+// because internal/xdg must not import internal/config, and the Env stays the
+// immutable value it is.
+func (e Env) IconDirsTheme(theme string) []string {
+	if theme == "" {
+		theme = e.gtkIconThemeName()
+	}
 	var out []string
 	seen := make(map[string]bool)
 	add := func(p string) {
@@ -425,7 +435,7 @@ func (e Env) IconDirs() []string {
 		add(filepath.Join(e.DataHome, iconsSubdir, hicolor))
 	}
 	// 2. the theme the user's GTK settings ask for, user then system
-	if theme := e.gtkIconThemeName(); theme != "" && theme != hicolor {
+	if theme != "" && theme != hicolor {
 		if e.DataHome != "" {
 			add(filepath.Join(e.DataHome, iconsSubdir, theme))
 		}
@@ -441,6 +451,43 @@ func (e Env) IconDirs() []string {
 		add(filepath.Join(dir, iconsSubdir, hicolor))
 	}
 	return out
+}
+
+// IconThemeDirs lists the directories one icon theme would be found in, user
+// directory first, rooted — the same slots IconDirsTheme puts the named theme
+// in, and therefore the honest answer to "which directories did you search?"
+// when a settings file names a theme this box has not got.
+func (e Env) IconThemeDirs(theme string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, e.ResolvePath(p))
+	}
+	if e.DataHome != "" {
+		add(filepath.Join(e.DataHome, iconsSubdir, theme))
+	}
+	for _, dir := range e.DataDirs {
+		add(filepath.Join(dir, iconsSubdir, theme))
+	}
+	return out
+}
+
+// HasIconTheme reports whether a theme is really installed: one of the
+// directories IconThemeDirs lists holds the index.theme that describes it.
+// Read-only, rooted, and the question behind the startup note that says a
+// named theme was not found (an icon theme without an index.theme is a
+// directory, not a theme: the freedesktop spec says so).
+func (e Env) HasIconTheme(theme string) bool {
+	for _, dir := range e.IconThemeDirs(theme) {
+		if fi, err := os.Stat(filepath.Join(dir, "index.theme")); err == nil && !fi.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 // LocaleCandidates is the fallback chain for reading Name[...]/Comment[...]:

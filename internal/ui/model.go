@@ -313,10 +313,12 @@ func (m *Model) Start(notify func()) {
 	m.busy = true
 	m.pending = len(loaders)
 	m.refreshBanners()
-	// Snapshot what the goroutine must not read later: the registry keys and
-	// the role table are model state, and model state belongs to the event
-	// goroutine.
-	go m.load(m.loadSnapshotNow(), m.gen)
+	// Snapshot what the goroutine must not read later: the registry keys, the
+	// role table and notify itself are model state, and model state belongs to
+	// the event goroutine. notify rides in the snapshot because a second Start
+	// (a reload, a test that starts twice) would otherwise be writing the field
+	// a loader still holds — a data race on the repaint callback.
+	go m.load(m.loadSnapshotNow(notify), m.gen)
 }
 
 // reloadAsync restarts the async load after our own write made the in-flight one
@@ -325,7 +327,7 @@ func (m *Model) Start(notify func()) {
 func (m *Model) reloadAsync() {
 	m.pending += len(loaders)
 	m.busy = true
-	go m.load(m.loadSnapshotNow(), m.gen)
+	go m.load(m.loadSnapshotNow(m.notify), m.gen)
 }
 
 // Close stops the async goroutine. Safe to call twice.
@@ -343,6 +345,19 @@ type loadSnapshot struct {
 	// roleSchemes are the x-scheme-handler types the role table bundles
 	// (the roles are the SOURCE for those rows).
 	roleSchemes []mime.Type
+	// userSchemes are the `extra_schemes` entries the settings file named. They
+	// ride in the snapshot for the same reason the role schemes do: the Model
+	// field they come from belongs to the event goroutine, and a loader may not
+	// reach into the Model.
+	userSchemes []mime.Type
+	// iconTheme is `icon_theme`: the name the icon index should prefer ("" for
+	// "detect it yourself"), passed as an argument rather than stamped on the
+	// Env (which is a value every loader shares).
+	iconTheme string
+	// notify is the repaint callback captured when the load started. A loader may
+	// not read Model.notify: the event goroutine owns that field and may replace
+	// it (a second Start) while this goroutine is mid-flight.
+	notify func()
 }
 
 // loader is one async delivery: what load() runs, and what pending counts.
@@ -361,25 +376,25 @@ type loader struct {
 // (its own goroutine inside desktop), the catalog, then the universe
 // re-seeded with the app types plus the streamed descriptions.
 var loaders = []loader{
-	{"icons", func(m *Model, _ loadSnapshot, gen int, apps []*desktop.App) []*desktop.App {
+	{"icons", func(m *Model, snap loadSnapshot, gen int, apps []*desktop.App) []*desktop.App {
 		go func() {
-			ix := desktop.NewIconIndex(m.env)
+			ix := desktop.NewIconIndexTheme(m.env, snap.iconTheme)
 			ix.Wait()
-			m.post(Msg{Gen: gen, Kind: MsgIcons, Icons: ix})
+			m.post(snap, Msg{Gen: gen, Kind: MsgIcons, Icons: ix})
 		}()
 		return apps
 	}},
-	{"apps", func(m *Model, _ loadSnapshot, gen int, _ []*desktop.App) []*desktop.App {
+	{"apps", func(m *Model, snap loadSnapshot, gen int, _ []*desktop.App) []*desktop.App {
 		apps, arep := desktop.Catalog(m.env)
-		m.post(Msg{Gen: gen, Kind: MsgApps, Apps: apps, Report: arep})
+		m.post(snap, Msg{Gen: gen, Kind: MsgApps, Apps: apps, Report: arep})
 		return apps
 	}},
 	{"universe", func(m *Model, snap loadSnapshot, gen int, apps []*desktop.App) []*desktop.App {
-		db, mrep := mime.Load(m.env, extraFor(snap.keys, appTypesOf(apps), snap.roleSchemes))
+		db, mrep := mime.Load(m.env, extraFor(snap.keys, appTypesOf(apps), snap.roleSchemes, snap.userSchemes))
 		if err := db.LoadDescriptions(); err != nil {
 			mrep.Notes = append(mrep.Notes, "descriptions incomplete: "+err.Error())
 		}
-		m.post(Msg{Gen: gen, Kind: MsgDB, DB: db, MRep: mrep})
+		m.post(snap, Msg{Gen: gen, Kind: MsgDB, DB: db, MRep: mrep})
 		return apps
 	}},
 }
@@ -396,12 +411,12 @@ func (m *Model) load(snap loadSnapshot, gen int) {
 // post hands one delivery over, or gives up if the window is gone. The
 // channel is small and the drainer runs every frame, so a send only blocks
 // between frames; the ctx guard keeps a destroyed window from deadlocking.
-func (m *Model) post(msg Msg) {
+func (m *Model) post(snap loadSnapshot, msg Msg) {
 	select {
 	case <-m.ctx.Done():
 	case m.msgs <- msg:
-		if m.notify != nil {
-			m.notify()
+		if snap.notify != nil {
+			snap.notify()
 		}
 	}
 }
@@ -1440,16 +1455,23 @@ func (m *Model) hints() mimeapps.Hints {
 	}
 }
 
-// extra seeds the MIME universe with what the registry alone can see, plus
-// the scheme handlers the role table bundles (see roleSchemeTypes).
+// extra seeds the MIME universe with what the registry alone can see, plus the
+// scheme handlers the role table bundles and the ones `extra_schemes` named
+// (see roleSchemeTypes and schemesFromConfig).
 func (m *Model) extra() mime.Extra {
-	return extraFor(m.registryKeys(), nil, m.roleSchemeTypes())
+	return extraFor(m.registryKeys(), nil, m.roleSchemeTypes(), m.ExtraSchemes())
 }
 
 // loadSnapshotNow is the event-goroutine half of Start: the state the async
 // loaders may read, frozen so the goroutine never reaches into the Model.
-func (m *Model) loadSnapshotNow() loadSnapshot {
-	return loadSnapshot{keys: m.registryKeys(), roleSchemes: m.roleSchemeTypes()}
+func (m *Model) loadSnapshotNow(notify func()) loadSnapshot {
+	return loadSnapshot{
+		keys:        m.registryKeys(),
+		roleSchemes: m.roleSchemeTypes(),
+		userSchemes: m.ExtraSchemes(),
+		iconTheme:   m.iconTheme(),
+		notify:      notify,
+	}
 }
 
 // roleSchemeTypes are the x-scheme-handler types the role table bundles.
@@ -1471,8 +1493,13 @@ func (m *Model) roleSchemeTypes() []mime.Type {
 	return out
 }
 
-func extraFor(reg, apps, roleSchemes []mime.Type) mime.Extra {
-	return mime.Extra{RegistryKeys: reg, AppTypes: apps, RoleSchemes: roleSchemes}
+func extraFor(reg, apps, roleSchemes, userSchemes []mime.Type) mime.Extra {
+	return mime.Extra{
+		RegistryKeys: reg,
+		AppTypes:     apps,
+		RoleSchemes:  roleSchemes,
+		UserSchemes:  userSchemes,
+	}
 }
 
 // registryKeys is every key of every layer, both sections (F23: a key that

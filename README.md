@@ -91,7 +91,8 @@ same line there too. It never writes it quietly, and never deletes it.
 Four things the desktop knows better than the program: how big the text
 should be, how far a wheel click should travel, which colours the room
 should be wearing, and which jobs deserve a one-click button. All four are
-settings in `internal/config`, one JSON object:
+settings in `internal/config`, one JSON object (and the section goes on:
+there are desktop keys, behaviour keys and window keys below the four):
 
 ```json
 {
@@ -240,6 +241,67 @@ back either — a settings change saves what you said, not the whole build.
 }
 ```
 
+#### The desktop keys: when the box will not answer, or answers the wrong thing
+
+The keys above patch a decision you still make per change. The ones below patch
+a decision the **desktop** makes — and sometimes refuses to: a GNOME, MATE or
+Cinnamon session keeps its dark-mode answer in `dconf`, which zen-def never
+reads (no subprocess, no D-Bus), so `theme: "auto"` had exactly one answer for
+such a desktop and it was always *light*. Same rule as everywhere else in this
+file: a key is a patch of a shipped default, absent is today's behaviour, and a
+value zen-def cannot use is repaired with a note that quotes what the file said.
+
+| key | type | shipped default | what it changes | which file owns that decision |
+|---|---|---|---|---|
+| `theme_when_undetected` | `light` or `dark` | `light` | the colour `theme: "auto"` wears when **no** probe answered — the dconf desktops, and a fresh user with no GTK or KDE settings at all. It never outvotes a desktop that *did* answer, and an explicit `theme` outranks both | `ProbeColour(ColourOptions)` in `internal/xdg/theme.go` |
+| `theme_files` | array of paths | *(absent)* | extra GTK-style `settings.ini` files, asked with the same two keys **before** `gtk-4.0`, `gtk-3.0`, `gtk-2.0`. For a settings file zen-def does not look at — a non-standard `$XDG_CONFIG_DIRS`, a symlinked dotfile, a `~/dotfiles` tree — not for `dconf`, which is not a file it would read | `gtkSettingsFiles` in `internal/xdg/theme.go` |
+| `icon_theme` | string | *(absent)* | the icon theme the lookup uses instead of the detected `gtk-icon-theme-name`. It replaces the detection, it does not extend it: icons are searched in the named theme, and in `hicolor` and `pixmaps` as always. Name a theme that has no `index.theme` and the startup note says which directories were searched | `IconDirsTheme` in `internal/xdg/layers.go` |
+| `extra_schemes` | array of schemes | *(absent)* | URL schemes that get a row of their own: `"magnet"` and `"x-scheme-handler/magnet"` are the same entry, the list is normalised and de-duplicated, and the row reads as a scheme handler. Seeded as *your* list, not as one a Common-task bundled, so the two provenances never blur | `schemesFromConfig` → `mime.Extra.UserSchemes` |
+| `ui_density` | `comfortable` or `compact` | `comfortable` | the **rhythm**: the row and candidate icons, the nickname column, the list's minimum width, and the Common-tasks chip's insets and corners — one dp off each. It does **not** touch text sizes — `zoom` already scales the glyphs *and* the boxes around them, and a density that moved text too would fight the zoom over the same pixels. Only the numbers a widget actually reads are offered: the padding and corner-radius recipes are named in `density.go` but no line prints them yet, so no preset moves them | `densityFor` in `internal/ui/density.go` |
+| `window_size` | `[width, height]` dp | `[1100, 720]` | the size the window opens at, clamped to `320x240`…`8192x4320` | `cmd/zen-def/main.go`, from the one `config.Load` |
+| `window_min_size` | `[width, height]` dp | `[760, 480]` | the smallest the window manager may squeeze it to, same clamp | the same |
+| `touch_target_dp` | integer dp | `28` | how big a control must be to take a fingertip (`material.FingerSize`), clamped to `12`…`64` | the same |
+| `theme_colors` | object of colours | *(absent)* | patches named colours of the palette `theme` selects — see below | `palColours` in `internal/ui/appearance.go` |
+
+The three window keys apply at **startup**, the same contract `theme` has: a
+window that is already open is not re-sized, so it takes a restart. An absent
+key is exactly the size the program has always asked for, and a value out of
+range is clamped with a note rather than handed to the window manager.
+
+`theme_colors` is `roles` for a palette: one object, one field at a time, the
+rest of the palette untouched. Values are `#rgb`, `#rrggbb` or `#rrggbbaa`,
+either case; a name that is not a palette colour, or a string that will not
+parse, is a note and that colour keeps the palette's own — zen-def never
+half-writes a field from a truncated hex. The names are the palette's own
+colour fields in snake_case:
+
+```
+theme_colors keys: bg, fg, contrast_bg, contrast_fg, warn, err, ok, card, plate, scrim, fade
+```
+
+Every surface that is *mixed* from those fields — the selected row, the active
+chip, the warning strip, the plan block — moves with the patch, because it is
+computed from the field rather than copied from a table.
+
+```json
+{
+  "theme": "cobalt2",
+  "theme_colors": { "bg": "#0d2235", "fg": "#e8eef5", "contrast_bg": "#ffc800" },
+  "theme_when_undetected": "dark",
+  "icon_theme": "Papirus",
+  "ui_density": "compact",
+  "extra_schemes": ["magnet", "x-scheme-handler/myapp"],
+  "window_size": [1280, 800]
+}
+```
+
+These keys make the shipped defaults *patchable*; they do not turn zen-def into
+a theme editor or a desktop detector. The detection it cannot do is still not
+done: GNOME, MATE and Cinnamon keep the dark-mode answer in `dconf`, which
+would take a D-Bus call or a subprocess, and `theme_when_undetected` is the
+answer you give instead — not a reading of that database. A desktop that
+answers nothing is still reported as answering nothing.
+
 The file is looked for in the portable order: next to the executable, then the
 working directory (which is the repository root when you run
 `go run ./cmd/zen-def`), then `$XDG_CONFIG_HOME/zen-def/`. A `portable.dat`
@@ -266,7 +328,8 @@ tree never picks up, or writes, your real settings.
   `theme: auto` therefore reads plain-text settings files, and a desktop that
   keeps its colour scheme only in a binary database (GNOME's dconf) stays
   unreadable: zen-def then says so on stderr and starts light. Writing
-  `"theme": "dark"` (or any palette name) is the answer, and `Rebuild`/
+  `"theme": "dark"` (or any palette name) is the answer, `"theme_when_undetected"`
+  is the answer you set once for every desktop of that kind, and `Rebuild`/
   `Refresh` re-reads the files after you change the desktop theme — nothing
   watches for the change.
 * `.desktop` files are **semantically**, not byte-wise, preserved (key order

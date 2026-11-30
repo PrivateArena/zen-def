@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 
 	"zen-def/internal/xdg"
@@ -81,11 +82,156 @@ type Config struct {
 	// floats the types the user has a default for to the top; false leaves the
 	// list in the database's own order.
 	PinCustomisedFirst *bool `json:"pin_customised_first,omitempty"`
+	// The keys below answer questions the DESKTOP or the box answers badly, or
+	// not at all: what colour a desktop that hides its preference in dconf
+	// should be painted, which settings file to ask when the built-in
+	// candidates are not the ones in use, which icon theme to believe, which
+	// URL schemes deserve a row, how tight the layout should be, how big the
+	// window should open, and which colours a named palette is allowed to
+	// override. Every one of them is a patch: absent is today's behaviour, and
+	// the shipped answer lives in a constant below, never in the file.
+	//
+	// ThemeWhenUndetected answers ONLY when the probes say nothing: ThemeLight
+	// (the shipped answer, and what every GNOME, MATE and Cinnamon session has
+	// always got, because zen-def does not read dconf) or ThemeDark. An
+	// explicit `theme` still outranks the desktop and this key alike.
+	ThemeWhenUndetected string `json:"theme_when_undetected,omitempty"`
+	// ThemeFiles are extra GTK-style settings.ini paths — absolute, or `~` and
+	// HOME-relative — that the colour probe reads BEFORE its own candidates,
+	// with the same keys and the same first-file-that-speaks rule. They are for
+	// a settings file zen-def does not look at (a non-standard XDG_CONFIG_DIRS,
+	// a symlinked dotfile), not for a database it never reads.
+	ThemeFiles []string `json:"theme_files,omitempty"`
+	// IconTheme overrides the name the GTK settings would have answered for the
+	// icon lookup; "" (absent) keeps today's detection.
+	IconTheme string `json:"icon_theme,omitempty"`
+	// ExtraSchemes are URL schemes that get a row of their own: each entry is
+	// accepted with or without the x-scheme-handler/ prefix. The spelling is
+	// kept exactly as the file wrote it (internal/ui owns the normalisation,
+	// because internal/config does not decide what a MIME type is).
+	ExtraSchemes []string `json:"extra_schemes,omitempty"`
+	// UIDensity is the layout rhythm: DensityComfortable (the shipped answer,
+	// which is the number every widget has always used) or DensityCompact. It
+	// moves padding, insets, corner radius and row sizing. It does NOT move
+	// text: `zoom` already scales the glyphs and the boxes around them.
+	UIDensity string `json:"ui_density,omitempty"`
+	// WindowSize and WindowMinSize are the hints cmd/zen-def gives the window
+	// manager, in dp, as a [width, height] array; TouchTarget is the size of a
+	// fingertip that a control must be able to take. All three apply at
+	// startup — a running window is not re-sized — which is the same contract
+	// `theme` has. `null` is absent, and so is a missing key.
+	WindowSize    *Size `json:"window_size,omitempty"`
+	WindowMinSize *Size `json:"window_min_size,omitempty"`
+	TouchTarget   *DP   `json:"touch_target_dp,omitempty"`
+	// ThemeColors patches named colours of the palette `theme` selects: the
+	// keys are the palette's own field names in snake_case, the values are
+	// #rgb, #rrggbb or #rrggbbaa. It stores what the file said — a Save must
+	// never write back the whole merged palette — and internal/ui validates it,
+	// because internal/config does not know what a palette is.
+	ThemeColors map[string]string `json:"theme_colors,omitempty"`
+}
+
+// Size is one [width, height] pair in dp as the settings file writes it.
+//
+// A value that is not an array of two numbers is remembered rather than
+// returned as an error: the JSON decoder's ONE error discards the whole
+// settings file, and a mistyped size is not worth the user's zoom. sanitise
+// names it and repairs it, which is what every other out-of-range key gets.
+type Size struct {
+	W, H int
+	bad  bool
+}
+
+// DP is one device-pixel number (the touch target) with the same tolerance.
+type DP struct {
+	V   int
+	bad bool
+}
+
+// UnmarshalJSON reads [width, height].
+func (s *Size) UnmarshalJSON(raw []byte) error {
+	var v []int
+	if err := json.Unmarshal(raw, &v); err == nil && len(v) == 2 {
+		s.W, s.H = v[0], v[1]
+		return nil
+	}
+	s.bad = true
+	return nil
+}
+
+// MarshalJSON writes [width, height]; sanitise has already repaired a value
+// the file did not spell that way, so nothing unreadable can come back.
+func (s Size) MarshalJSON() ([]byte, error) {
+	if s.bad {
+		return nil, fmt.Errorf("window size was not a [width, height] pair and was never repaired")
+	}
+	return []byte("[" + strconv.Itoa(s.W) + "," + strconv.Itoa(s.H) + "]"), nil
+}
+
+// UnmarshalJSON reads one integer, tolerating anything else.
+func (d *DP) UnmarshalJSON(raw []byte) error {
+	var n json.Number
+	if err := json.Unmarshal(raw, &n); err == nil {
+		if v, err := strconv.Atoi(n.String()); err == nil {
+			d.V, d.bad = v, false
+			return nil
+		}
+	}
+	d.bad = true
+	return nil
+}
+
+// MarshalJSON writes the number.
+func (d DP) MarshalJSON() ([]byte, error) {
+	if d.bad {
+		return nil, fmt.Errorf("touch_target_dp was not a number and was never repaired")
+	}
+	return []byte(strconv.Itoa(d.V)), nil
 }
 
 // boolOf answers a key the way Role.URLs is answered: a nil pointer is "the
 // file did not say", which is not false, so the shipped default speaks.
 func boolOf(p *bool, def bool) bool {
+	if p == nil {
+		return def
+	}
+	return *p
+}
+
+// WhenUndetected is the colour `theme: "auto"` paints when no probe on disk
+// says anything: the key's value, or the shipped ThemeWhenUndetectedDefault.
+func (c Config) WhenUndetected() string {
+	if c.ThemeWhenUndetected == "" {
+		return ThemeWhenUndetectedDefault
+	}
+	return c.ThemeWhenUndetected
+}
+
+// DensityName is the layout rhythm the frame asks for: the key's value, or the
+// shipped DensityDefault. The numbers themselves live in internal/ui, which is
+// the package that knows what a row is.
+func (c Config) DensityName() string {
+	if c.UIDensity == "" {
+		return DensityDefault
+	}
+	return c.UIDensity
+}
+
+// StartSize is the size the window opens at, in dp.
+func (c Config) StartSize() Size { return sizeOr(c.WindowSize, WindowSizeDefault()) }
+
+// MinimumSize is the smallest the window manager may squeeze the window to.
+func (c Config) MinimumSize() Size { return sizeOr(c.WindowMinSize, WindowMinSizeDefault()) }
+
+// FingerDP is the touch target a control must be able to take, in dp.
+func (c Config) FingerDP() int {
+	if c.TouchTarget == nil {
+		return TouchTargetDefault
+	}
+	return c.TouchTarget.V
+}
+
+func sizeOr(p *Size, def Size) Size {
 	if p == nil {
 		return def
 	}
@@ -185,6 +331,24 @@ const (
 	ThemeCobalt2       = "cobalt2"
 	ThemeHighContrast  = "highcontrast"
 
+	// ThemeWhenUndetectedDefault is what a desktop that keeps its preference in
+	// a database zen-def will not read (GNOME, MATE, Cinnamon) has always got:
+	// the light window. Saying so in the settings file is the key's whole job.
+	ThemeWhenUndetectedDefault = ThemeLight
+
+	// The two rhythms. DensityDefault is the numbers every widget has always
+	// used, so a build that never saw the file paints exactly what it painted.
+	// The values themselves are internal/ui/density.go's, exactly as one list.
+	DensityComfortable = "comfortable"
+	DensityCompact     = "compact"
+	DensityDefault     = DensityComfortable
+
+	// The clamp the two size keys are kept inside: below the first pair a
+	// four-column layout cannot be read at all, above the second no window
+	// manager is going to place the window usefully.
+	WindowMaxWidth, WindowMaxHeight = 8192, 4320
+	WindowMinWidth, WindowMinHeight = 320, 240
+
 	appName  = "zen-def"
 	fileName = "config.json"
 	lockName = "portable.dat"
@@ -201,6 +365,23 @@ const (
 	AlsoWriteShadowDefault       = false
 	UnsetDanglingOnRemoveDefault = true
 	PinCustomisedFirstDefault    = true
+)
+
+// The window's shipped hints: exactly what cmd/zen-def passed to app.Size and
+// app.MinSize before these keys existed, so an absent key opens the same window
+// the build that never heard of them opened. Functions, not package vars, so
+// nothing in the program can move a shipped default at runtime.
+func WindowSizeDefault() Size    { return Size{W: 1100, H: 720} }
+func WindowMinSizeDefault() Size { return Size{W: 760, H: 480} }
+
+const (
+	// TouchTargetDefault is the finger size Gio scales its hit areas to; 28 dp
+	// is what material.NewTheme's window has always asked for. The range is
+	// the useful one: below 12 dp a control is a hairline, above 64 dp the
+	// frame spends its width on padding.
+	TouchTargetDefault = 28
+	TouchTargetMin     = 12
+	TouchTargetMax     = 64
 )
 
 // ThemeProfiles is every palette name the settings file may ask for, in the
@@ -376,6 +557,9 @@ var (
 		"zoom": true, "scroll_speed": true, "theme": true, "roles": true,
 		"add_added_associations": true, "also_write_shadow": true,
 		"unset_dangling_on_remove": true, "pin_customised_first": true,
+		"theme_when_undetected": true, "theme_files": true, "icon_theme": true,
+		"extra_schemes": true, "ui_density": true, "theme_colors": true,
+		"window_size": true, "window_min_size": true, "touch_target_dp": true,
 	}
 	roleKeys = map[string]bool{
 		"id": true, "label": true, "types": true, "category": true,
@@ -542,6 +726,13 @@ func sorted(in []string) []string {
 // answers they have, and an answer that is not one of those is a JSON type
 // error the load already reported. A numeric key added later belongs in this
 // function, next to the two clampNote lines, so its range lives in one place.
+//
+// Two rules the newer keys follow and a clamp would break: an ABSENT key is
+// left absent ("" / nil), because answering with the shipped default is the
+// accessor's job and a Save must not write a line nobody typed; and a key whose
+// value belongs to another package — `theme_colors`, whose field names are a
+// fact about internal/ui's palette — is stored here and repaired there, so this
+// file never has to know what a palette is.
 func (c *Config) sanitise() []string {
 	var notes []string
 	c.Zoom = clampNote(&notes, "zoom", c.Zoom, ZoomMin, ZoomMax, ZoomDefault)
@@ -558,7 +749,102 @@ func (c *Config) sanitise() []string {
 			c.Theme = ThemeAuto
 		}
 	}
+	// The two keys that name one of a short list of words are repaired the same
+	// way: normalise, and if the word is still not one of them, say the spelling
+	// the file had and keep the shipped answer. Absent is left absent, because a
+	// key nobody wrote must not appear in the file on the next Save.
+	if c.ThemeWhenUndetected != "" {
+		if v, ok := colourWord(c.ThemeWhenUndetected); ok {
+			c.ThemeWhenUndetected = v
+		} else {
+			notes = append(notes, fmt.Sprintf("settings: theme_when_undetected %q is not light or dark; using %s",
+				c.ThemeWhenUndetected, ThemeWhenUndetectedDefault))
+			c.ThemeWhenUndetected = ThemeWhenUndetectedDefault
+		}
+	}
+	if c.UIDensity != "" {
+		if v, ok := densityWord(c.UIDensity); ok {
+			c.UIDensity = v
+		} else {
+			notes = append(notes, fmt.Sprintf("settings: ui_density %q is not %s or %s; using %s",
+				c.UIDensity, DensityComfortable, DensityCompact, DensityDefault))
+			c.UIDensity = DensityDefault
+		}
+	}
+	c.WindowSize = sizeNote(&notes, "window_size", c.WindowSize, WindowSizeDefault())
+	c.WindowMinSize = sizeNote(&notes, "window_min_size", c.WindowMinSize, WindowMinSizeDefault())
+	c.TouchTarget = dpNote(&notes, "touch_target_dp", c.TouchTarget)
 	return notes
+}
+
+// colourWord is the one spelling test of the two keys that name a colour: a
+// colour is a theme name minus "auto", so the same normalisation applies and
+// cannot drift from the one above.
+func colourWord(v string) (string, bool) {
+	n := themeName(v)
+	if n == ThemeLight || n == ThemeDark {
+		return n, true
+	}
+	return "", false
+}
+
+// densityWord normalises a rhythm name: "Compact", "COMFORTABLE" and "comfy"
+// all mean what they should.
+func densityWord(v string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case DensityComfortable, "comfy", "comfort":
+		return DensityComfortable, true
+	case DensityCompact, "tight", "compacto":
+		return DensityCompact, true
+	}
+	return "", false
+}
+
+// sizeNote clamps one [width, height] key: a value the file did not spell as a
+// pair, or a pair outside the box the window manager will honour, is repaired
+// and said. An absent key is left absent, so the accessor's shipped pair is the
+// answer and the next Save stays quiet about it.
+func sizeNote(n *[]string, key string, got *Size, def Size) *Size {
+	if got == nil {
+		return nil
+	}
+	if got.bad {
+		*n = append(*n, fmt.Sprintf("settings: %s is not a [width, height] pair of whole numbers; using %dx%d",
+			key, def.W, def.H))
+		return &Size{W: def.W, H: def.H}
+	}
+	w, h := clampInt(got.W, WindowMinWidth, WindowMaxWidth), clampInt(got.H, WindowMinHeight, WindowMaxHeight)
+	if w != got.W || h != got.H {
+		*n = append(*n, fmt.Sprintf("settings: %s %dx%d is outside %dx%d…%dx%d; using %dx%d",
+			key, got.W, got.H, WindowMinWidth, WindowMinHeight, WindowMaxWidth, WindowMaxHeight, w, h))
+	}
+	return &Size{W: w, H: h}
+}
+
+// dpNote is sizeNote for the one-number key, with the same absent-is-quiet rule.
+func dpNote(n *[]string, key string, got *DP) *DP {
+	if got == nil {
+		return nil
+	}
+	if got.bad {
+		*n = append(*n, fmt.Sprintf("settings: %s is not a whole number; using %d", key, TouchTargetDefault))
+		return &DP{V: TouchTargetDefault}
+	}
+	if v := clampInt(got.V, TouchTargetMin, TouchTargetMax); v != got.V {
+		*n = append(*n, fmt.Sprintf("settings: %s %d is outside %d…%d; using %d", key, got.V, TouchTargetMin, TouchTargetMax, v))
+		return &DP{V: v}
+	}
+	return got
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }
 
 // StepZoom moves the zoom one Ctrl+/- step and reports whether it moved. The
