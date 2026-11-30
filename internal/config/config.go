@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -17,6 +18,22 @@ import (
 // optional. It is a plain value on purpose — the Model keeps a copy, the frame
 // loop reads it, and the only thing that ever rewrites the file is a settings
 // change the user made.
+//
+// Two rules hold every key here, and both exist because the file is written
+// back from this struct:
+//
+//  1. A key is a PATCH of a shipped default, never the whole answer. Absent
+//     means "ship what you ship": the behaviour of a build that never saw a
+//     settings file is the behaviour of one whose file says nothing about the
+//     key, and the shipped default lives in this package (a constant plus the
+//     accessor that answers nil), not in the file. A boolean therefore has to
+//     be a *bool — "false" is an answer and "absent" is not, which is exactly
+//     the trick Role.URLs plays.
+//  2. Config stores WHAT THE FILE SAID and never stores merged or derived
+//     results, so a Save cannot expand a patch into its derived form. That is
+//     why Roles keeps the user's three rows rather than the twelve the UI
+//     merged from them, and why no field here holds a value the file did not
+//     name.
 type Config struct {
 	// Zoom multiplies the pixels-per-dp the window manager reported, so it
 	// scales text AND boxes together the way a browser zoom does. 1.0 = "use
@@ -33,11 +50,68 @@ type Config struct {
 	// click. Absent means the built-in twelve rows (internal/mime.DefaultRoles);
 	// every field of an entry is optional except `id`, so the same mechanism
 	// relabels a built-in row, re-bundles it, hides it (`"disabled": true`) or
-	// invents one. The merge lives in internal/ui/settings.go, which is the
-	// glue file; this package only stores what the file said, verbatim, so a
-	// zoom change written back cannot silently rewrite the user's role list
-	// into its expanded form.
+	// invents one. The merge lives in internal/ui/settings.go, which is the glue
+	// file; this package only stores what the file said, verbatim, so a zoom
+	// change written back cannot silently rewrite the user's role list into its
+	// expanded form.
 	Roles []Role `json:"roles,omitempty"`
+	// The four keys below each set the STARTING ANSWER of a decision the user
+	// still makes per change: the checkbox in the plan dialog, in the wizard or
+	// in the removal card, or the order of the type list. Setting one to false
+	// does not ban the behaviour — the control stays in the session and a click
+	// outranks the file for that change — it only says what the box looks like
+	// when the dialog opens. They are *bool for the reason Rule 1 above gives:
+	// absent means "the shipped default", which is not the same answer as
+	// false, and the shipped default is a named constant below so the README,
+	// the tests and the code cannot drift from each other.
+	//
+	// AddAddedAssociations is the plan dialog's and the wizard's "[Added
+	// Associations]" checkbox (decision F24: GLib's own setter writes that
+	// section too, so the shipped default follows it).
+	AddAddedAssociations *bool `json:"add_added_associations,omitempty"`
+	// AlsoWriteShadow is D16/Q6's "also write it to <desktop>-mimeapps.list"
+	// checkbox. The shadow registry beats the user file on KDE/XFCE, so a KDE
+	// user re-ticks it for every single change; true ticks it once, in the file.
+	AlsoWriteShadow *bool `json:"also_write_shadow,omitempty"`
+	// UnsetDanglingOnRemove is the removal card's "unset the defaults that
+	// point at it" checkbox: true (the shipped answer, F20) clears the registry
+	// lines naming the entry being deleted.
+	UnsetDanglingOnRemove *bool `json:"unset_dangling_on_remove,omitempty"`
+	// PinCustomisedFirst is the type list's ordering: true (the shipped answer)
+	// floats the types the user has a default for to the top; false leaves the
+	// list in the database's own order.
+	PinCustomisedFirst *bool `json:"pin_customised_first,omitempty"`
+}
+
+// boolOf answers a key the way Role.URLs is answered: a nil pointer is "the
+// file did not say", which is not false, so the shipped default speaks.
+func boolOf(p *bool, def bool) bool {
+	if p == nil {
+		return def
+	}
+	return *p
+}
+
+// AddsAddedAssociations is the default of the "[Added Associations]" checkbox.
+func (c Config) AddsAddedAssociations() bool {
+	return boolOf(c.AddAddedAssociations, AddAddedAssociationsDefault)
+}
+
+// AlsoWritesShadow is the default of the "also write the shadow registry"
+// checkbox.
+func (c Config) AlsoWritesShadow() bool {
+	return boolOf(c.AlsoWriteShadow, AlsoWriteShadowDefault)
+}
+
+// UnsetsDanglingOnRemove is the default of the removal card's "unset the
+// defaults that point at it" checkbox.
+func (c Config) UnsetsDanglingOnRemove() bool {
+	return boolOf(c.UnsetDanglingOnRemove, UnsetDanglingOnRemoveDefault)
+}
+
+// PinsCustomisedFirst is the default of the type list's customised-first sort.
+func (c Config) PinsCustomisedFirst() bool {
+	return boolOf(c.PinCustomisedFirst, PinCustomisedFirstDefault)
 }
 
 // Role is one entry of the settings file's "roles" list. It is a PATCH of one
@@ -114,6 +188,19 @@ const (
 	appName  = "zen-def"
 	fileName = "config.json"
 	lockName = "portable.dat"
+
+	// The four shipped defaults of the behaviour keys above: what a build that
+	// never saw a settings file does. They are named here, rather than spelled
+	// at the call sites, so that README, the tests and the code all quote the
+	// same answer — and so that changing one is one line that every test that
+	// pins the old answer fails on.
+	//
+	// Each is the default of a decision the user still makes per change, not a
+	// ban on the decision (F24, D16/Q6, F20 and the type list's own rule).
+	AddAddedAssociationsDefault  = true
+	AlsoWriteShadowDefault       = false
+	UnsetDanglingOnRemoveDefault = true
+	PinCustomisedFirstDefault    = true
 )
 
 // ThemeProfiles is every palette name the settings file may ask for, in the
@@ -151,6 +238,9 @@ func themeName(v string) string {
 }
 
 // Default is the configuration of a build that has never seen a settings file.
+// The four behaviour keys stay nil rather than being set to their shipped
+// answer: the accessors answer nil, and a file Save writes must not name keys
+// the user never said (rule 1 above).
 func Default() Config {
 	return Config{Zoom: ZoomDefault, ScrollSpeed: ScrollSpeedDefault, Theme: ThemeAuto}
 }
@@ -261,7 +351,7 @@ func load(e xdg.Env, binDir, wd string) (Config, []string, Location) {
 			break
 		}
 		notes = append(notes, cfg.sanitise()...)
-		notes = append(notes, unknownRoleKeys(raw)...)
+		notes = append(notes, unknownKeys(raw)...)
 		break
 	}
 	if !found.Found {
@@ -270,46 +360,188 @@ func load(e xdg.Env, binDir, wd string) (Config, []string, Location) {
 	return cfg, notes, found
 }
 
-// roleKeys is every key a "roles" entry understands. encoding/json ignores what
-// it does not know, and Save writes the STRUCT back, so a misspelt key is not
-// merely inert: it is erased the next time any setting changes. This package
-// cannot keep bytes it does not model, so it says so instead — the same
-// transparency the zoom and the theme get.
-var roleKeys = map[string]bool{
-	"id": true, "label": true, "types": true, "category": true,
-	"categories": true, "urls": true, "xfce": true, "guess": true, "disabled": true,
-}
-
-// unknownRoleKeys names, in file order, the keys of the "roles" list that
-// zen-def will drop on its next write.
-func unknownRoleKeys(raw []byte) []string {
-	var doc struct {
-		Roles []map[string]json.RawMessage `json:"roles"`
+// settingKeys and roleKeys are the two known-key sets: every key the top level
+// of the file understands, and every key one of its "roles" entries does.
+// encoding/json ignores what it does not know, and Save writes the STRUCT back,
+// so a misspelt key is not merely inert: it is erased the next time any setting
+// changes. This package cannot keep bytes it does not model, so it says so
+// instead — the same transparency the zoom and the theme get.
+//
+// One list per level, and both levels live in one function (unknownKeys) so a
+// new key is registered in exactly one place. config_test.go asserts each set
+// against its struct's json tags, so a key added to the struct without being
+// added here fails a test instead of silently warning about itself.
+var (
+	settingKeys = map[string]bool{
+		"zoom": true, "scroll_speed": true, "theme": true, "roles": true,
+		"add_added_associations": true, "also_write_shadow": true,
+		"unset_dangling_on_remove": true, "pin_customised_first": true,
 	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	roleKeys = map[string]bool{
+		"id": true, "label": true, "types": true, "category": true,
+		"categories": true, "urls": true, "xfce": true, "guess": true, "disabled": true,
+	}
+)
+
+// dropNote is the sentence both levels get: it names the key, says it is
+// ignored, and says the next settings change will lose it. One string, so the
+// two levels cannot drift apart in what they promise.
+const dropNote = "which zen-def does not know; it is ignored and will be dropped from the file on the next settings change"
+
+// unknownKeys names the keys zen-def will drop on its next write: the unknown
+// keys of the top level, then the unknown keys of each "roles" entry.
+//
+// Order is the file's own — the top level is read in the sequence it was
+// written, and the role entries in the order they are listed — with one
+// exception: the unknown keys inside ONE object are sorted, so the same file
+// produces the same lines twice in a row (a map iteration would not).
+func unknownKeys(raw []byte) []string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if !openObject(dec) {
 		return nil // already reported as "not valid JSON" by the caller
 	}
-	var out []string
-	for i, entry := range doc.Roles {
-		var bad []string
-		for k := range entry {
-			// Decoded case-insensitively, like encoding/json itself: "Label" IS
-			// read, so it is not a key worth warning about.
-			if !roleKeys[strings.ToLower(k)] {
-				bad = append(bad, k)
-			}
+	var top, roles, out []string
+	for dec.More() {
+		key, ok := objectKey(dec)
+		if !ok {
+			break // a truncated tail: the notes we have are still the truth
 		}
-		sort.Strings(bad)
-		for _, k := range bad {
-			out = append(out, fmt.Sprintf(
-				"settings: roles entry #%d says %q, which zen-def does not know; it is ignored and will be dropped from the file on the next settings change", i+1, k))
+		if strings.ToLower(key) == "roles" {
+			roles = append(roles, unknownRoleKeys(dec)...)
+			continue
+		}
+		if !settingKeys[strings.ToLower(key)] {
+			top = append(top, key)
+		}
+		if err := skipValue(dec); err != nil {
+			break
 		}
 	}
+	for _, k := range sorted(top) {
+		out = append(out, fmt.Sprintf("settings: the settings file says %q, %s", k, dropNote))
+	}
+	return append(out, roles...)
+}
+
+// unknownRoleKeys walks the "roles" array the decoder is sitting on (its key
+// has just been read) and reports one note per unknown key, entry by entry in
+// the order the file lists them. The entry index is the file's, 1-based, which
+// is what the user counts in their own text editor.
+func unknownRoleKeys(dec *json.Decoder) []string {
+	var out []string
+	if !openArray(dec) {
+		return nil // not an array: nothing to walk, and the value is consumed
+	}
+	for i := 1; dec.More(); i++ {
+		if !openObject(dec) { // a string in the list: NewRoleTable will say what it makes of it
+			continue
+		}
+		var bad []string
+		for dec.More() {
+			key, ok := objectKey(dec)
+			if !ok {
+				return out
+			}
+			// Decoded case-insensitively, like encoding/json itself: "Label" IS
+			// read, so it is not a key worth warning about.
+			if !roleKeys[strings.ToLower(key)] {
+				bad = append(bad, key)
+			}
+			if err := skipValue(dec); err != nil {
+				return out
+			}
+		}
+		dec.Token() // the closing '}'
+		for _, k := range sorted(bad) {
+			out = append(out, fmt.Sprintf("settings: roles entry #%d says %q, %s", i, k, dropNote))
+		}
+	}
+	dec.Token() // the closing ']'
+	return out
+}
+
+// openObject consumes the opening '{' of the next value and reports whether
+// that value is an object.
+func openObject(dec *json.Decoder) bool {
+	return openWith(dec, '{')
+}
+
+// openArray consumes the opening '[' of the next value and reports whether
+// that value is an array.
+func openArray(dec *json.Decoder) bool {
+	return openWith(dec, '[')
+}
+
+func openWith(dec *json.Decoder, want json.Delim) bool {
+	t, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	d, ok := t.(json.Delim)
+	if !ok {
+		return false // a scalar: the token WAS the whole value, already consumed
+	}
+	if d == want {
+		return true // the decoder is now inside the container we wanted
+	}
+	// A container of the wrong shape: drain it so the caller stays aligned with
+	// the file rather than warning about its contents.
+	for dec.More() {
+		if err := skipValue(dec); err != nil {
+			return false
+		}
+	}
+	dec.Token() // the closing delimiter
+	return false
+}
+
+// objectKey reads the next key of the object the decoder is sitting in and
+// leaves the decoder on its value.
+func objectKey(dec *json.Decoder) (string, bool) {
+	t, err := dec.Token()
+	if err != nil {
+		return "", false
+	}
+	s, ok := t.(string)
+	return s, ok
+}
+
+// skipValue consumes the next JSON value, however deeply nested, so the
+// walkers above can look at KEYS without this package having to model values.
+func skipValue(dec *json.Decoder) error {
+	t, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	d, ok := t.(json.Delim)
+	if !ok || d != '{' && d != '[' {
+		return nil // a scalar, or a closer we were not asked about
+	}
+	for dec.More() {
+		if err := skipValue(dec); err != nil {
+			return err
+		}
+	}
+	_, err = dec.Token() // the closing delimiter
+	return err
+}
+
+// sorted is the determinism of one object's findings, without touching the
+// caller's slice.
+func sorted(in []string) []string {
+	out := append([]string(nil), in...)
+	sort.Strings(out)
 	return out
 }
 
 // sanitise clamps every value into its range and returns one note per repair, so
 // the user is told what the file said and what zen-def decided instead.
+//
+// Only the keys that CAN be out of range are handled here: the four behaviour
+// booleans need no repair, because "true", "false" and "absent" are the only
+// answers they have, and an answer that is not one of those is a JSON type
+// error the load already reported. A numeric key added later belongs in this
+// function, next to the two clampNote lines, so its range lives in one place.
 func (c *Config) sanitise() []string {
 	var notes []string
 	c.Zoom = clampNote(&notes, "zoom", c.Zoom, ZoomMin, ZoomMax, ZoomDefault)

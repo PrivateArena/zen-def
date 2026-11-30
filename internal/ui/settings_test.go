@@ -276,3 +276,274 @@ func assertFileContains(t *testing.T, path, want string) {
 		t.Fatalf("%s does not say %q:\n%s", filepath.Base(path), want, raw)
 	}
 }
+
+// ------------------------------------------------------ the behaviour keys ---
+//
+// Four settings keys each set the STARTING ANSWER of a decision the user still
+// makes per change: a checkbox in the plan dialog, the wizard, the removal
+// card, and the order of the type list. Every key is tested the same three
+// ways, and the first one is the important one:
+//
+//   - absent → the build behaves exactly as it did before the key existed;
+//   - said → the shipped default is overridden (and "false" is an answer,
+//     which is why the field is a *bool and not a bool);
+//   - the key survives the write that the NEXT setting change performs.
+//
+// The promise in the other direction is kept too: a key nobody said must not
+// appear in the file afterwards, because a saved default is a patch that turned
+// into a copy of the build.
+
+// settingsRel is the fixture's settings file: under ZENDEF_ROOT it is the only
+// path config.searchPaths offers, so these tests exercise the production load
+// and save without touching the developer's own.
+const settingsRel = "home/user/.config/zen-def/config.json"
+
+// assertKeyRoundTrip is the *bool promise: Ctrl+= rewrites the whole file from
+// the struct, so a key the file named must come back with the same value, and a
+// key it never named must stay missing.
+func assertKeyRoundTrip(t *testing.T, f *fixture, m *Model, key, want string) {
+	t.Helper()
+	if !m.StepZoom(+1) {
+		t.Fatal("Ctrl+= changed nothing, so no settings write happened")
+	}
+	raw, ok := readFile(t, f.path(settingsRel))
+	if !ok {
+		t.Fatalf("Ctrl+= wrote no settings file at %s", f.path(settingsRel))
+	}
+	present := strings.Contains(raw, `"`+key+`"`)
+	if wantSeen := want != ""; present != wantSeen {
+		t.Errorf("the rewritten file names %q = %v, want %v:\n%s", key, present, wantSeen, raw)
+	}
+	if want != "" && !strings.Contains(raw, want) {
+		t.Errorf("the rewritten file no longer says %s:\n%s", want, raw)
+	}
+}
+
+func TestAddAddedAssociationsIsTheCheckboxDefault(t *testing.T) {
+	for _, c := range []struct {
+		name, file string
+		want       bool
+	}{
+		{"absent is the shipped yes (F24)", "", config.AddAddedAssociationsDefault},
+		{"absent among other keys", `{"zoom": 1.1}`, config.AddAddedAssociationsDefault},
+		{"false is an answer, not an absence", `{"add_added_associations": false}`, false},
+		{"true says the shipped thing out loud", `{"add_added_associations": true}`, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			if c.file != "" {
+				f.write(settingsRel, c.file)
+			}
+			f.registry("[Default Applications]\ntext/plain=org.kde.kate.desktop\n")
+			m := f.model(t)
+			if m.AddAssocOn() != c.want {
+				t.Fatalf("AddAssocOn() = %v, want %v", m.AddAssocOn(), c.want)
+			}
+			// The same default reaches the register wizard, which copies it.
+			m.BeginWizard()
+			if w := m.WizardData(); w == nil || w.AddAssoc != c.want {
+				t.Fatalf("the wizard's checkbox = %+v, want AddAssoc %v", w, c.want)
+			}
+			m.WizardCancel()
+			// And it reaches the bytes the plan would write.
+			m.SetQuery("plain")
+			m.Select(indexOfRowType(m.Rows(), "text/plain"))
+			m.PickCandidate(candidateIndex(m.DetailData(), "miniapp.desktop"))
+			m.BuildPlan()
+			pl := m.Plan()
+			if pl == nil {
+				t.Fatalf("no plan: %v", m.PlanErr())
+			}
+			if got := strings.Contains(pl.Preview(), "[Added Associations]"); got != c.want {
+				t.Errorf("the plan adds an [Added Associations] line = %v, want %v:\n%s",
+					got, c.want, pl.Preview())
+			}
+			// A default is not a ban: the click still works, and wins.
+			m.SetAddAssoc(!c.want)
+			if m.AddAssocOn() != !c.want {
+				t.Fatalf("the plan dialog's checkbox did not answer to the click: %v", m.AddAssocOn())
+			}
+			if got := strings.Contains(m.Plan().Preview(), "[Added Associations]"); got != !c.want {
+				t.Errorf("after the click the plan says %v, want %v:\n%s",
+					got, !c.want, m.Plan().Preview())
+			}
+			m.CancelPlan()
+			want := ""
+			if strings.Contains(c.file, "add_added_associations") {
+				want = `"add_added_associations": ` + boolWord(c.want)
+			}
+			assertKeyRoundTrip(t, f, m, "add_added_associations", want)
+		})
+	}
+}
+
+func TestAlsoWriteShadowIsTheShadowCheckboxDefault(t *testing.T) {
+	for _, c := range []struct {
+		name, file string
+		want       bool
+	}{
+		{"absent is the shipped no (D16/Q6)", "", config.AlsoWriteShadowDefault},
+		{"false says the shipped thing out loud", `{"also_write_shadow": false}`, false},
+		{"true spares the KDE user the second tick", `{"also_write_shadow": true}`, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t).withDesktop("KDE")
+			f.shadow("kde", "[Default Applications]\ntext/plain=kate.desktop\n")
+			if c.file != "" {
+				f.write(settingsRel, c.file)
+			}
+			m := f.model(t)
+			if m.AlsoShadowOn() != c.want {
+				t.Fatalf("AlsoShadowOn() = %v, want %v", m.AlsoShadowOn(), c.want)
+			}
+			// The register wizard copies the same starting answer.
+			m.BeginWizard()
+			if w := m.WizardData(); w == nil || w.AlsoShadow != c.want {
+				t.Fatalf("the wizard's shadow checkbox = %+v, want AlsoShadow %v", w, c.want)
+			}
+			m.WizardCancel()
+			// Still a per-change decision: the box in the dialog is the user's.
+			m.SetAlsoShadow(!c.want)
+			if m.AlsoShadowOn() != !c.want {
+				t.Errorf("the shadow checkbox did not answer to the click: %v", m.AlsoShadowOn())
+			}
+			want := ""
+			if strings.Contains(c.file, "also_write_shadow") {
+				want = `"also_write_shadow": ` + boolWord(c.want)
+			}
+			assertKeyRoundTrip(t, f, m, "also_write_shadow", want)
+		})
+	}
+}
+
+func TestUnsetDanglingOnRemoveIsTheRemovalCheckboxDefault(t *testing.T) {
+	for _, c := range []struct {
+		name, file string
+		want       bool
+	}{
+		{"absent is the shipped yes (F20)", "", config.UnsetDanglingOnRemoveDefault},
+		{"false leaves the dangling defaults alone", `{"unset_dangling_on_remove": false}`, false},
+		{"true says the shipped thing out loud", `{"unset_dangling_on_remove": true}`, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			if c.file != "" {
+				f.write(settingsRel, c.file)
+			}
+			f.registry("[Default Applications]\nx-scheme-handler/https=firefox.desktop\ntext/html=firefox.desktop\n")
+			m := f.model(t)
+			if err := m.BeginRemove("firefox.desktop"); err != nil {
+				t.Fatalf("BeginRemove: %v", err)
+			}
+			r := m.RemovalData()
+			if r == nil {
+				t.Fatal("no removal dialog")
+			}
+			if m.UnsetDanglingOn() != c.want {
+				t.Fatalf("UnsetDanglingOn() = %v, want %v", m.UnsetDanglingOn(), c.want)
+			}
+			// The plan must match the box it is previewing under.
+			warns := strings.Contains(r.PlanText, "still point at")
+			if warns == c.want {
+				t.Errorf("the plan warns about dangling defaults = %v, want %v:\n%s", warns, !c.want, r.PlanText)
+			}
+			reg := f.path("home/user/.config/mimeapps.list")
+			touches := false
+			for _, w := range r.Plan.Writes {
+				if w.Path == reg {
+					touches = true
+				}
+			}
+			if touches != c.want {
+				t.Errorf("the plan edits the registry %v, want %v:\n%s", touches, c.want, r.PlanText)
+			}
+			// And the box is still the user's for this one removal.
+			m.SetUnsetDangling(!c.want)
+			if m.UnsetDanglingOn() != !c.want {
+				t.Errorf("the removal checkbox did not answer to the click: %v", m.UnsetDanglingOn())
+			}
+			m.RemovalCancel()
+			want := ""
+			if strings.Contains(c.file, "unset_dangling_on_remove") {
+				want = `"unset_dangling_on_remove": ` + boolWord(c.want)
+			}
+			assertKeyRoundTrip(t, f, m, "unset_dangling_on_remove", want)
+		})
+	}
+}
+
+func TestPinCustomisedFirstIsTheTypeListOrder(t *testing.T) {
+	for _, c := range []struct {
+		name, file string
+		want       bool
+	}{
+		{"absent pins the customised rows", "", config.PinCustomisedFirstDefault},
+		{"false leaves the database's own order", `{"pin_customised_first": false}`, false},
+		{"true says the shipped thing out loud", `{"pin_customised_first": true}`, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			if c.file != "" {
+				f.write(settingsRel, c.file)
+			}
+			f.registry("[Default Applications]\ntext/plain=org.kde.kate.desktop\nimage/png=miniapp.desktop\n")
+			m := f.model(t)
+			rows := m.RowsFor("")
+			lastCustom, firstPlain := -1, len(rows)
+			for i, r := range rows {
+				switch {
+				case r.Customised:
+					lastCustom = i
+				case firstPlain == len(rows):
+					firstPlain = i
+				}
+			}
+			if pinned := lastCustom < firstPlain; pinned != c.want {
+				t.Errorf("customised rows pinned first = %v, want %v: %v", pinned, c.want, firstTypes(rows, 6))
+			}
+			want := ""
+			if strings.Contains(c.file, "pin_customised_first") {
+				want = `"pin_customised_first": ` + boolWord(c.want)
+			}
+			assertKeyRoundTrip(t, f, m, "pin_customised_first", want)
+		})
+	}
+}
+
+// TestTheModelIsToldAndNeverGoesAndReadsAgain is the seam of the load: the
+// settings are ARGUMENTS. A Model handed a config that disagrees with the file
+// sitting in its own fixture must wear what it was told, because the
+// alternative — the model going and reading the file again — is a second load
+// in one process, which can disagree with the first. The notes and the write
+// target travel the same way.
+func TestTheModelIsToldAndNeverGoesAndReadsAgain(t *testing.T) {
+	f := newFixture(t)
+	f.write(settingsRel, `{"zoom": 1.2, "theme": "dark"}`)
+	given := config.Default()
+	given.Zoom = 1.4
+	m, err := NewModel(f.env(), given, config.Location{}, []string{"the load had something to say"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if m.Zoom() != 1.4 {
+		t.Errorf("Zoom() = %v, want the 1.4 this Model was handed (not the file's 1.2)", m.Zoom())
+	}
+	if m.ThemeName() != config.ThemeLight {
+		t.Errorf("ThemeName() = %q, want the given auto over a desktop that says nothing", m.ThemeName())
+	}
+	notes := strings.Join(m.SettingsNotes(), "\n")
+	mustContain(t, "the notes", notes, "the load had something to say")
+	if p := m.SettingsPath(); p != "" {
+		t.Errorf("SettingsPath() = %q, want the empty target this Model was handed, "+
+			"not one it derived for itself", p)
+	}
+}
+
+// boolWord is the spelling the JSON file, and the assertion, both use.
+func boolWord(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
+}

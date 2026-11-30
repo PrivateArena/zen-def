@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strings"
 
+	"zen-def/internal/config"
 	"zen-def/internal/desktop"
 	"zen-def/internal/mime"
 	"zen-def/internal/mimeapps"
@@ -214,6 +215,9 @@ type Model struct {
 
 	// Assign options the preview dialog exposes as checkboxes. They are
 	// state here rather than widget state so a test can set them and re-plan.
+	// Their starting values come from the settings file (F24's
+	// `add_added_associations` and D16's `also_write_shadow`), which is applied
+	// in settings.go; a click in the dialog overwrites them for the session.
 	addAssoc   bool
 	alsoShadow bool
 
@@ -266,19 +270,24 @@ type Model struct {
 // of microseconds and the glob database a few milliseconds — so the first
 // frame already has a full list. The application catalog, the re-seeded
 // universe, the descriptions and the icon index arrive later through Start.
-func NewModel(e xdg.Env) (*Model, error) {
+//
+// The settings are ARGUMENTS, not something this function goes and reads: the
+// process loads config.json exactly once, in cmd/zen-def/main.go, and hands the
+// values, the notes that load produced and the file a change is written back to
+// through here. A second read would be a second answer — and the window's
+// geometry now needs the same cfg main already holds.
+func NewModel(e xdg.Env, cfg config.Config, where config.Location, notes []string) (*Model, error) {
 	if !e.Valid() {
 		return nil, fmt.Errorf("zen-def: $HOME is not resolvable, so there is no user registry to read or write (set HOME or XDG_CONFIG_HOME)")
 	}
 	m := &Model{
-		env:      e,
-		tab:      TabTypes,
-		sel:      -1,
-		addAssoc: true, // F24: GLib's own setter does this, so we match it
-		msgs:     make(chan Msg, 8),
+		env:  e,
+		tab:  TabTypes,
+		sel:  -1,
+		msgs: make(chan Msg, 8),
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
-	m.loadSettings()
+	m.applySettings(cfg, notes, where)
 	m.buildRoles()
 
 	v, err := mimeapps.Merge(e, m.hints())
@@ -548,8 +557,10 @@ func (m *Model) rowsFor(qr queryResult) []Row {
 	// Customised first, everything else in the order Search/All produced. A
 	// role bundle keeps its own order instead: the strip's list IS the write
 	// order, and pinning the customised rows to the top would put text/html
-	// above the scheme handlers the plan writes first.
-	if !qr.keepOrder {
+	// above the scheme handlers the plan writes first. `pin_customised_first:
+	// false` in the settings file drops the sort and leaves the database's own
+	// order alone.
+	if !qr.keepOrder && m.PinsCustomised() {
 		sort.SliceStable(rows, func(i, j int) bool {
 			return rows[i].Customised && !rows[j].Customised
 		})

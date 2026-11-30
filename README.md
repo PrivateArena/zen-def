@@ -197,8 +197,10 @@ bundle before a broad one, and note that a row whose every type went to an
 earlier one loses its *button*. Every repair is printed once at startup, next to
 the settings verdict, and the merged table is never written back: a zoom keypress
 saves the three lines you typed, not the twelve rows zen-def derived from them.
-A key zen-def does not recognise inside a `roles` entry is named at startup too,
-because the next settings rewrite drops it — spell the key from the table above.
+A key zen-def does not recognise — at the top level of the file or inside a
+`roles` entry — is named at startup too, because the next settings rewrite
+drops it: the file is written back from the struct, so a key nothing reads is a
+key that does not survive. Spell the key from the table above.
 A new list needs a restart, which is the same contract `theme` has.
 
 The four bundles the desktop panels have and §5.2 did not — Audio, Archives,
@@ -208,6 +210,35 @@ terminal is the one place a panel and a DE disagree: `x-scheme-handler/term` is
 what zen-def writes, because this tool's contract is `mimeapps.list`, while KDE
 reads `kdeglobals` and Xfce reads `helpers.rc` (which is why the wizard offers
 the Xfce helper for it and nothing else).
+
+#### The behaviour keys: the default of a decision, not a ban
+
+Four more keys say what a *checkbox* looks like when the dialog opens. Each
+one patches a decision that stays yours per change: the box is still drawn, the
+click still works, and the click outranks the file for that one change — a key
+never removes a capability, it only saves you the tick (or the untick) you
+would otherwise give every single time.
+
+| key | type | shipped default | what it changes | where that default lives |
+|---|---|---|---|---|
+| `add_added_associations` | bool | `true` | the *"[Added Associations]"* box in the plan dialog and the register wizard starts **unticked**, so a change writes only `[Default Applications]` | F24, the `addAssoc` `internal/ui/model.go` hands to every plan |
+| `also_write_shadow` | bool | `false` | the *"…also write it to `<desktop>-mimeapps.list`"* box starts **ticked** — the answer a KDE or Xfce session wants most of the time, since the shadow file beats your file (F22) | D16/Q6, the `alsoShadow` of the same Model |
+| `unset_dangling_on_remove` | bool | `true` | the removal card stops pre-clearing the registry lines that name the entry you are deleting, so they dangle and say so | F20, `BeginRemove` in `internal/ui/entryops.go` |
+| `pin_customised_first` | bool | `true` | the type list keeps the database's own order instead of floating every type you already set a default for to the top | `rowsFor` in `internal/ui/model.go` |
+
+Absent means the shipped answer, which is *not* the same as writing `false`: a
+key is read as a pointer, so "not said" and "said no" are different answers, the
+way `urls` works inside a `roles` entry. A key nobody wrote is never written
+back either — a settings change saves what you said, not the whole build.
+
+```json
+{
+  "zoom": 1.2,
+  "theme": "cobalt2",
+  "also_write_shadow": true,
+  "add_added_associations": false
+}
+```
 
 The file is looked for in the portable order: next to the executable, then the
 working directory (which is the repository root when you run

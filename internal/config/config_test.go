@@ -481,3 +481,204 @@ func TestAnUnknownRolesKeyIsNamedBeforeItIsDropped(t *testing.T) {
 		t.Errorf("mimes is not types, so nothing should have been read: %v", cfg.Roles[0].Types)
 	}
 }
+
+// TestAnUnknownTopLevelKeyIsNamedBeforeItIsDropped is the same promise one
+// level up. A key at the top of the file has exactly the fate of a misspelt key
+// inside a `roles` entry — encoding/json ignores it and the next settings
+// change rewrites the file from the struct — so it is named at startup too,
+// and a key zen-def DOES know is never named.
+func TestAnUnknownTopLevelKeyIsNamedBeforeItIsDropped(t *testing.T) {
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, "config.json"),
+		`{"zoom": 1.2, "scrol_speed": 6, "Themes": "dark", "theme": "dark", "rolez": []}`)
+	cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
+	joined := strings.Join(notes, "\n")
+	for _, want := range []string{`"scrol_speed"`, `"Themes"`, `"rolez"`, "dropped"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("no note names %s:\n%s", want, joined)
+		}
+	}
+	// A key that is modelled is not a typo, even when the value still has to be
+	// repaired: `theme` is known, "dark" is a legal palette.
+	if strings.Contains(joined, `"zoom"`) || strings.Contains(joined, `"theme"`) {
+		t.Errorf("a key zen-def knows was reported as unknown:\n%s", joined)
+	}
+	// One note per unknown key, and nothing else: no clamp, no repair.
+	if len(notes) != 3 {
+		t.Fatalf("%d notes, want one per unknown key:\n%s", len(notes), joined)
+	}
+	// And the keys that ARE known still loaded.
+	if cfg.Zoom != 1.2 || cfg.Theme != ThemeDark {
+		t.Errorf("the unknown keys disturbed the known ones: %+v", cfg)
+	}
+}
+
+// TestAKnownKeyIsQuietIs the other half of the warning: a file that spells
+// every key right, including the four behaviour keys, produces no note at all.
+func TestAKnownKeyIsQuiet(t *testing.T) {
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, "config.json"),
+		`{"zoom": 1.2, "scroll_speed": 6, "theme": "dark",
+		  "add_added_associations": false, "also_write_shadow": true,
+		  "unset_dangling_on_remove": false, "pin_customised_first": false,
+		  "roles": [{"id": "audio", "label": "Music", "urls": false}]}`)
+	_, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
+	if len(notes) != 0 {
+		t.Errorf("a file that says only known keys produced notes: %v", notes)
+	}
+}
+
+// TestUnknownKeyNotesAreDeterministic is the "sorted for determinism" half of
+// unknownKeys: the same file, loaded twice, prints the same lines in the same
+// order (a map walk would not).
+func TestUnknownKeyNotesAreDeterministic(t *testing.T) {
+	raw := []byte(`{"zed_no": 1, "alpha_no": 2, "roles": [{"id":"a","q":1,"p":2}]}`)
+	first := strings.Join(unknownKeys(raw), "\n")
+	for i := 0; i < 20; i++ {
+		if got := strings.Join(unknownKeys(raw), "\n"); got != first {
+			t.Fatalf("run %d disagrees with run 0:\n%s\n---\n%s", i, got, first)
+		}
+	}
+	want := []string{`"alpha_no"`, `"zed_no"`, `"p"`, `"q"`}
+	lines := strings.Split(first, "\n")
+	if len(lines) != len(want) {
+		t.Fatalf("%d notes, want %d:\n%s", len(lines), len(want), first)
+	}
+	for i, w := range want {
+		if !strings.Contains(lines[i], w) {
+			t.Errorf("note %d is %q, want it to name %s", i, lines[i], w)
+		}
+	}
+}
+
+// TestTheBehaviourKeysArePatchesNotCopies is rule 1 at the file level: absent
+// answers with the shipped default and writes back nothing, while a said value
+// — including a false one — comes back as itself through a Save.
+func TestTheBehaviourKeysArePatchesNotCopies(t *testing.T) {
+	t.Run("absent", func(t *testing.T) {
+		bin := t.TempDir()
+		write(t, filepath.Join(bin, fileName), `{"zoom": 1.2}`)
+		cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
+		if len(notes) != 0 {
+			t.Fatalf("a file with only known keys needed no notes: %v", notes)
+		}
+		if !cfg.AddsAddedAssociations() || !cfg.UnsetsDanglingOnRemove() || !cfg.PinsCustomisedFirst() {
+			t.Errorf("absent must answer with the shipped yes: %+v", cfg)
+		}
+		if cfg.AlsoWritesShadow() {
+			t.Error("absent must answer with the shipped no for the shadow")
+		}
+		out := Location{Path: filepath.Join(t.TempDir(), fileName)}
+		if err := Save(out, cfg); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(out.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range behaviourKeyNames {
+			if strings.Contains(string(raw), k) {
+				t.Errorf("a key the user never said was written into the file anyway (%s):\n%s", k, raw)
+			}
+		}
+	})
+
+	t.Run("said", func(t *testing.T) {
+		bin := t.TempDir()
+		write(t, filepath.Join(bin, fileName),
+			`{"add_added_associations": false, "also_write_shadow": true,
+			  "unset_dangling_on_remove": false, "pin_customised_first": false}`)
+		cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
+		if len(notes) != 0 {
+			t.Fatalf("a legal file needed no notes: %v", notes)
+		}
+		if cfg.AddsAddedAssociations() || !cfg.AlsoWritesShadow() ||
+			cfg.UnsetsDanglingOnRemove() || cfg.PinsCustomisedFirst() {
+			t.Fatalf("the file's answers did not survive the load: %+v", cfg)
+		}
+		// …and survive the write, which is where a plain bool would lie: the
+		// second Save of the session must not be the one that forgets them.
+		out := Location{Path: filepath.Join(t.TempDir(), fileName)}
+		if err := Save(out, cfg); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(out.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			`"add_added_associations": false`, `"also_write_shadow": true`,
+			`"unset_dangling_on_remove": false`, `"pin_customised_first": false`,
+		} {
+			if !strings.Contains(string(raw), want) {
+				t.Errorf("the rewritten file lost %s:\n%s", want, raw)
+			}
+		}
+		again, notes, _ := LoadFrom(unrootedEnv(), filepath.Dir(out.Path), t.TempDir())
+		if len(notes) != 0 || again.AddsAddedAssociations() != cfg.AddsAddedAssociations() ||
+			again.AlsoWritesShadow() != cfg.AlsoWritesShadow() ||
+			again.UnsetsDanglingOnRemove() != cfg.UnsetsDanglingOnRemove() ||
+			again.PinsCustomisedFirst() != cfg.PinsCustomisedFirst() {
+			t.Errorf("the file does not read back as it was written: %+v %v", again, notes)
+		}
+	})
+}
+
+// behaviourKeyNames is the four new keys, spelled as the file spells them.
+var behaviourKeyNames = []string{
+	"add_added_associations", "also_write_shadow",
+	"unset_dangling_on_remove", "pin_customised_first",
+}
+
+// TestKnownKeySetsAreTheStructs is the drift guard the warning depends on.
+// settingKeys and roleKeys decide what startup calls a typo, and the json tags
+// of Config and Role decide what encoding/json can read; if the two lists
+// disagree, either a correct line is warned about or a doomed one is not.
+// Adding a key to a struct without registering it fails here — which is the
+// point, and the failure message names the key.
+func TestKnownKeySetsAreTheStructs(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		typ  reflect.Type
+		have map[string]bool
+	}{
+		{"Config", reflect.TypeOf(Config{}), settingKeys},
+		{"Role", reflect.TypeOf(Role{}), roleKeys},
+	} {
+		want := jsonKeys(c.typ)
+		for k := range want {
+			if !c.have[k] {
+				t.Errorf("%s: the struct carries the json key %q but the known-key set does not, "+
+					"so a correct settings line would be called a typo: add it to the map", c.name, k)
+			}
+		}
+		for k := range c.have {
+			if !want[k] {
+				t.Errorf("%s: the known-key set names %q, which no field of %s has: "+
+					"it would keep quiet about a key the next Save drops", c.name, k, c.name)
+			}
+		}
+	}
+}
+
+// jsonKeys is every key a struct can be loaded from: the json tag's name
+// (before any option), or the field's own name when it has no tag.
+func jsonKeys(typ reflect.Type) map[string]bool {
+	out := map[string]bool{}
+	for i := 0; i < typ.NumField(); i++ {
+		f := typ.Field(i)
+		if f.PkgPath != "" {
+			continue // unexported: encoding/json cannot see it
+		}
+		tag, ok := f.Tag.Lookup("json")
+		if !ok || tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name == "" {
+			name = f.Name
+		}
+		out[name] = true
+	}
+	return out
+}

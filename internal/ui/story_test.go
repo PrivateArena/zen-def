@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"zen-def/internal/config"
 	"zen-def/internal/mime"
 	"zen-def/internal/xdg"
 )
@@ -307,7 +308,10 @@ func newStory(t *testing.T, name string) *story {
 	}
 
 	env := storyEnv(home)
-	m, err := NewModel(env)
+	// The story runs on the SHIPPED settings: storyEnv is unrooted (the oracles
+	// need the real /usr/share), and reading a developer's own config.json here
+	// would make the story depend on their text size.
+	m, err := NewModel(env, config.Default(), config.Location{}, nil)
 	if err != nil {
 		t.Fatalf("NewModel: %v", err)
 	}

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"zen-def/internal/config"
 	"zen-def/internal/desktop"
 	"zen-def/internal/mime"
 	"zen-def/internal/mimeapps"
@@ -131,7 +132,10 @@ func TestNewModelRefusesAnUnresolvableHome(t *testing.T) {
 	t.Setenv("HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("ZENDEF_ROOT", "")
-	if _, err := NewModel(xdg.LoadUnder("")); err == nil {
+	// The settings a build with no $HOME would be handed: the shipped defaults,
+	// nowhere to write them. NewModel takes them rather than going to look, the
+	// way main does.
+	if _, err := NewModel(xdg.LoadUnder(""), config.Default(), config.Location{}, nil); err == nil {
 		t.Fatal("NewModel with no $HOME returned no error")
 	}
 }
@@ -973,7 +977,9 @@ func TestAsyncLoadsLandAndCloseIsSafe(t *testing.T) {
 	f := newFixture(t)
 	e := f.env()
 	var woke atomic.Int32
-	m, err := NewModel(e)
+	// No settings file in this fixture: the shipped defaults, and the async
+	// contract is all this test is about.
+	m, err := NewModel(e, config.Default(), config.Location{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1041,7 +1047,7 @@ func TestStartWithoutDrainStillFinishes(t *testing.T) {
 	// must not deadlock the loader: the channel is bigger than the number of
 	// posts, and a nil notify is allowed.
 	f := newFixture(t)
-	m, err := NewModel(f.env())
+	m, err := NewModel(f.env(), config.Default(), config.Location{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

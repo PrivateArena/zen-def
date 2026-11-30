@@ -1347,7 +1347,11 @@ func (m *Model) BeginRemove(id string) error {
 	if p == "" {
 		return fmt.Errorf("%s is not in %s, so zen-def will not delete it", id, m.userAppsDir())
 	}
-	r := &Removal{ID: id, Source: p, UnsetDangling: true, Name: m.nameOf(id)}
+	// The checkbox's starting answer is the settings file's (`unset_dangling_on_remove`,
+	// shipped true because a dangling default is a silent behaviour change, F20);
+	// the card still shows the box, so the user may say otherwise for this one
+	// removal.
+	r := &Removal{ID: id, Source: p, UnsetDangling: m.UnsetDanglingDefault(), Name: m.nameOf(id)}
 	if en, err := desktop.ReadEntryIn(m.env, p); err == nil {
 		r.Types = en.Mimes
 	}
@@ -1378,9 +1382,10 @@ func (m *Model) RemovalCancel() {
 	m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
 }
 
-// SetUnsetDangling is the "unset the defaults that point at it" checkbox. It
-// is on by default: leaving a dangling default behind is a silent behaviour
-// change (F20), so the safe default is to clean it up.
+// SetUnsetDangling is the "unset the defaults that point at it" checkbox. Its
+// starting answer is the settings file's and the shipped default is on: leaving
+// a dangling default behind is a silent behaviour change (F20), so the safe
+// default is to clean it up.
 func (m *Model) SetUnsetDangling(on bool) {
 	if m.remove != nil {
 		m.remove.UnsetDangling = on

@@ -17,6 +17,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget/material"
 
+	"zen-def/internal/config"
 	"zen-def/internal/ui"
 	"zen-def/internal/xdg"
 )
@@ -60,7 +61,11 @@ func run() error {
 		return fmt.Errorf("$HOME is not resolvable: there is no user registry to read or write. " +
 			"Set HOME (or XDG_CONFIG_HOME), or run with ZENDEF_ROOT=<fixture tree>")
 	}
-	model, err := ui.NewModel(env)
+	// The settings are read ONCE, here, and handed to the Model: the window's
+	// geometry and every behaviour default are the same values, and a second
+	// load in the same process could disagree with the first.
+	cfg, notes, where := config.Load(env)
+	model, err := ui.NewModel(env, cfg, where, notes)
 	if err != nil {
 		return err
 	}

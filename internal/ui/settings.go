@@ -1,12 +1,16 @@
 package ui
 
-// The user's own settings, and the three decisions taken from them.
+// The user's own settings, and the decisions taken from them.
 //
 // Like the rest of the non-pixel files this one imports nothing from gioui.org:
 // the zoom is a number here and the frame loop is the only place that turns it
 // into a Metric; the theme is a NAME here and the only place that turns it into
 // colours is appearance.go; the wheel multiplier is a number here and scroll.go
 // spends it. That is what makes all three testable without a window.
+//
+// This file is also where a settings KEY becomes a Model fact: the role table
+// is merged here (buildRoles) and the four behaviour defaults are read from
+// m.set.cfg here, so "which line of the file decides this?" has one answer.
 
 import (
 	"strings"
@@ -39,6 +43,18 @@ func (m *Model) Zoom() float64 { return m.set.cfg.Zoom }
 
 // ScrollSpeed is the wheel multiplier for every list in the window.
 func (m *Model) ScrollSpeed() float64 { return m.set.cfg.ScrollSpeed }
+
+// PinsCustomised says whether the type list floats the types that already have
+// a default to the top. It is the answer of `pin_customised_first`, read from
+// the settings that were loaded — the shipped default is yes, and a Model that
+// never loaded anything (a zero value in a test) gets the shipped answer too.
+func (m *Model) PinsCustomised() bool { return m.set.cfg.PinsCustomisedFirst() }
+
+// UnsetDanglingDefault is the starting answer of the removal card's "unset the
+// defaults that point at it" checkbox. It is a DEFAULT of a per-change
+// decision: the checkbox stays in the card, and a click wins over the file for
+// that removal.
+func (m *Model) UnsetDanglingDefault() bool { return m.set.cfg.UnsetsDanglingOnRemove() }
 
 // ColourScheme is the desktop's own answer ("" when it keeps it somewhere
 // zen-def will not look, which is a hint and not an error).
@@ -152,12 +168,24 @@ func (m *Model) probeColourScheme() {
 	m.set.sysColour = m.env.ColourScheme()
 }
 
-// loadSettings reads the settings file once, at startup, and keeps the notes
-// for main to print. A value the user edited by hand while zen-def was running
-// is not chased: the file is read on startup and written on change.
-func (m *Model) loadSettings() {
-	cfg, notes, where := config.Load(m.env)
+// applySettings turns what the process read once into the Model's state, and
+// keeps the notes for main to print.
+//
+// The file itself is read in cmd/zen-def (main.go), not here: the window's
+// geometry is about to want the same values, and a second config.Load in the
+// same process would read the file twice and let the two answers disagree. So
+// this function is given the config, the notes its load produced (the repairs,
+// said in the load's own words) and the file a change is written back to.
+//
+// A value the user edited by hand while zen-def was running is not chased: the
+// file is read on startup and written on change.
+func (m *Model) applySettings(cfg config.Config, notes []string, where config.Location) {
 	m.set.cfg, m.set.where = cfg, where
+	// The two keys that are an option of a dialog the Model owns: the plan
+	// dialog and the wizard read these fields, and the user's click overwrites
+	// them for the rest of the session. The constructor no longer decides them.
+	m.addAssoc = cfg.AddsAddedAssociations()
+	m.alsoShadow = cfg.AlsoWritesShadow()
 	said := "settings loaded from " + where.String()
 	if !where.Found {
 		said = "no settings file yet; a settings change would be written to " + where.Path

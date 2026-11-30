@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"zen-def/internal/config"
 	"zen-def/internal/xdg"
 )
 
@@ -149,10 +150,15 @@ func (f *fixture) model(t testing.TB) *Model {
 }
 
 // mustModel builds the model over an arbitrary Env and waits for the loads.
+// It loads the settings the way main does — config.Load over THIS Env — so a
+// config.json written into the fixture root reaches a test unchanged (under
+// ZENDEF_ROOT the search path is the rooted file and nothing else; see
+// config.searchPaths).
 func mustModel(t testing.TB, e xdg.Env) *Model {
 	t.Helper()
 	var woke atomic.Int32
-	m, err := NewModel(e)
+	cfg, notes, where := config.Load(e)
+	m, err := NewModel(e, cfg, where, notes)
 	if err != nil {
 		t.Fatalf("NewModel: %v", err)
 	}
