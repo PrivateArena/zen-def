@@ -3,6 +3,7 @@ package desktop
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -190,6 +191,13 @@ func kindOf(key string) valueKind {
 	return vString
 }
 
+// longLineWarn is the line length above which readEntry records a Problem: the
+// 1 MiB the bufio.Scanner this parser used to carry, whose only effect was to
+// make such a line a FATAL read error (A2: one long Keywords= line deleted an
+// application). It is a reporting threshold, not a read limit — the line is
+// read, parsed and kept either way.
+const longLineWarn = 1024 * 1024
+
 // readEntry is the low-level key file reader used by ReadEntryIn and by
 // Catalog. Grammar (plan §4 "why no shared keyfile"):
 //
@@ -203,7 +211,9 @@ func kindOf(key string) valueKind {
 //   - "\s \n \t \r \\" unescaping in string values only;
 //   - a duplicate key keeps its FIRST value (spec), the repeat is recorded;
 //   - malformed lines, missing Name, missing Type: recorded in Problems,
-//     parsing continues.
+//     parsing continues;
+//   - a line longer than longLineWarn is named in Problems and still parsed:
+//     nothing about the file's length may lose the application (A2).
 func readEntry(e xdg.Env, path string) (Entry, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -224,11 +234,27 @@ func readEntry(e xdg.Env, path string) (Entry, error) {
 	curExtra := -1                 // index in en.Extra of the group being read (-1: none)
 	groupNames := map[string]int{} // header name -> times seen, for duplicate detection
 	lineNo := 0
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024) // long MimeType= lines exist
-	for sc.Scan() {
+	// One line, however long: a 1 MiB Keywords= or MimeType= list is legal
+	// desktop-entry content, and bufio.Scanner's fixed buffer turned one into a
+	// fatal read error that made the whole application vanish from the catalog
+	// (A2). bufio.Reader has no cap; an absurdly long line is named in Problems
+	// below and still parsed.
+	br := bufio.NewReaderSize(f, 64*1024) // the buffer size the old Scanner started with
+	for {
+		raw, rerr := br.ReadString('\n')
+		if rerr == io.EOF && strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r") == "" {
+			break // the file ended on its newline: there is no further line
+		}
+		if rerr != nil {
+			return Entry{}, rerr
+		}
 		lineNo++
-		line := strings.TrimSuffix(sc.Text(), "\r")
+		line := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
+		if len(line) > longLineWarn {
+			en.Problems = append(en.Problems, fmt.Sprintf(
+				"line %d: %d bytes, more than %d (kept and parsed, but a line this long is not portable)",
+				lineNo, len(line), longLineWarn))
+		}
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
@@ -334,9 +360,6 @@ func readEntry(e xdg.Env, path string) (Entry, error) {
 		case "Keywords":
 			en.Keywords = parseStringList(value)
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return Entry{}, err
 	}
 
 	if !seenDesktopGroup {
@@ -694,6 +717,16 @@ func execArgv0(exec string) (argv0 string, quoted bool, ok bool) {
 	}
 	return "", false, false
 }
+
+// HasFieldCode reports whether the Exec value contains one of the codes as a
+// standalone token (a "%U" glued to a path is literal text, not a code).
+//
+// This is the module's ONE answer to "does this Exec accept a URL?": the
+// catalog (App.HandlesURLs, App.HandlesFiles), the UI's patch guards and the
+// wizard's NO_FIELD_CODE warning all ask it, so the badge, the warning and the
+// patch decision can never disagree (A1: a strings.Contains test used to call
+// "/opt/%u/browser" a URL handler, and the other way round).
+func HasFieldCode(exec string, codes ...string) bool { return hasFieldCode(exec, codes...) }
 
 // hasFieldCode reports whether the Exec value contains one of the codes as a
 // standalone token (a "%U" glued to a path is literal text, not a code).

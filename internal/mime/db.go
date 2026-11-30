@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -548,6 +549,32 @@ func (d *DB) resolve(t Type) Type {
 		return new
 	}
 	return t
+}
+
+// Canonical is resolve taken to the end of the chain: the spelling this
+// machine's database treats as current (text/xml -> application/xml), so a
+// role key, a plan and a consumer's question all name one type. The walk is
+// capped and cycle-safe: a hand-edited aliases file can loop (a -> b -> a),
+// and the last name reached before the repeat wins. A nil DB only normalises,
+// so the result is always Normalize-consistent.
+func (d *DB) Canonical(t Type) Type {
+	n := Normalize(t)
+	if d == nil {
+		return n
+	}
+	seen := map[Type]bool{n: true}
+	for hops := 0; hops < 8; hops++ {
+		next, ok := d.aliasOf[n]
+		if !ok {
+			return n
+		}
+		if seen[next] {
+			return n // cycle: answer with the last valid name, never spin
+		}
+		seen[next] = true
+		n = next
+	}
+	return n
 }
 
 // ExtensionsOf lists the file extensions of a type, lower-cased, without the
@@ -1266,7 +1293,9 @@ func (d *DB) readGlobFile(dir, name string, legacy bool, rep *Report) bool {
 // glob file at all still resolves the extensions people actually use.
 func (d *DB) useBuiltinExts(rep *Report) {
 	for _, e := range builtinExts {
-		r, ok := parseGlob("50:"+string(e.typ)+":"+e.pattern, false)
+		// The weight of the synthetic line is defaultWeight itself, not a copy
+		// of its value: globs.go owns the number.
+		r, ok := parseGlob(strconv.Itoa(defaultWeight)+":"+string(e.typ)+":"+e.pattern, false)
 		if !ok || !validPattern(r.pattern) {
 			continue
 		}

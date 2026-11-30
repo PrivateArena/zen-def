@@ -285,6 +285,24 @@ func TestHandlesFilesAndURLs(t *testing.T) {
 	}
 }
 
+// TestHasFieldCodeIsTheExportedPredicate pins that the predicate the UI asks
+// is the very one the badges use (A1: one question, one answer), and that the
+// glued token stays literal text in both.
+func TestHasFieldCodeIsTheExportedPredicate(t *testing.T) {
+	for _, exec := range []string{"app %u", "app %U", "/opt/%u/browser", "app %Ux", "app %F", "app", ""} {
+		a := appWithExecRaw(exec)
+		if got, want := HasFieldCode(exec, urlCodes...), a.HandlesURLs(); got != want {
+			t.Errorf("HasFieldCode(%q, url codes) = %v, App.HandlesURLs = %v", exec, got, want)
+		}
+	}
+	if HasFieldCode("/opt/%u/browser", "%u", "%U") {
+		t.Error("a %u glued into a path must not count as a field code")
+	}
+	if !HasFieldCode("/opt/%u/browser %u", "%u", "%U") {
+		t.Error("the appended standalone %u token must count as a field code")
+	}
+}
+
 // appWithExec parses a one-line entry through the real pipeline (unescape +
 // classify), which is what the catalog stores.
 func appWithExec(t *testing.T, exec string) *App {

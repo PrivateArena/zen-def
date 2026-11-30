@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"zen-def/internal/desktop"
 	"zen-def/internal/mime"
 	"zen-def/internal/mimeapps"
 )
@@ -322,6 +323,169 @@ func TestTheFieldCodePatchIsOfferedAndApplied(t *testing.T) {
 	}
 	if got := mustRead(t, p); !strings.Contains(got, "%u") {
 		t.Errorf("the entry on disk still cannot take a URL:\n%s", got)
+	}
+}
+
+// execLine is the Exec= line of rendered entry bytes ("" when absent), so a
+// test can ask desktop.HasFieldCode the question the catalog asks.
+func execLine(t *testing.T, entry string) string {
+	t.Helper()
+	for _, l := range strings.Split(entry, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSuffix(l, "\r"), "Exec="); ok {
+			return v
+		}
+	}
+	t.Fatalf("the rendered entry has no Exec line:\n%s", entry)
+	return ""
+}
+
+// noSelfDiffOps asserts the plan never diffs a key from the value it already
+// has (A1: the patch used to append nothing and still emit Op{Exec, x, x}).
+func noSelfDiffOps(t *testing.T, p *mimeapps.Plan) {
+	t.Helper()
+	for _, o := range p.Ops {
+		if o.Old == o.New {
+			t.Errorf("the plan diffs %s [%s] %s from %q to itself: %+v", o.Path, o.Group, o.Key, o.Old, o)
+		}
+	}
+}
+
+// pickForHTTPS makes zename.desktop the picked candidate of the https row and
+// builds the single-type plan, which is where the D9 checkbox lives.
+func pickForHTTPS(t *testing.T, m *Model, id string) {
+	t.Helper()
+	m.SetQuery("https")
+	m.Select(indexOfRowType(m.Rows(), "x-scheme-handler/https"))
+	i := candidateIndex(m.DetailData(), id)
+	if i < 0 {
+		t.Fatalf("%s is not offered for a URL type: %+v", id, m.DetailData().Candidates)
+	}
+	m.PickCandidate(i)
+	m.BuildPlan()
+	if m.Plan() == nil {
+		t.Fatalf("no plan for %s: %v", id, m.PlanErr())
+	}
+}
+
+// A1 — "does this Exec take a URL?" was asked two ways. The catalog asked its
+// token rule (a "%u" glued into a path is literal text) and patchedEntry asked
+// strings.Contains, so Exec=/opt/%u/browser was warned about, ticked, and then
+// written back byte for byte with an Op that diffed a key against itself.
+func TestAGluedFieldCodePatchChangesTheEntry(t *testing.T) {
+	f := newFixture(t)
+	p := writeUserEntry(t, f, "zenglued.desktop",
+		"[Desktop Entry]\nType=Application\nName=Glued\nExec=/opt/%u/browser\nIcon=miniapp\n")
+	m := f.model(t)
+
+	if desktop.HasFieldCode("/opt/%u/browser", "%u", "%U") {
+		t.Fatal("the premise is wrong: a glued %u counted as a field code")
+	}
+	pickForHTTPS(t, m, "zenglued.desktop")
+
+	label := m.PatchOffered()
+	if label == "" {
+		t.Fatalf("the glued %%u entry was offered no patch at all: %+v", m.Plan().Warnings)
+	}
+	if !warnHas(m.Plan(), mimeapps.WarnNoFieldCode, label) {
+		t.Errorf("the warning does not name the checkbox the dialog draws: %+v", m.Plan().Warnings)
+	}
+	noSelfDiffOps(t, m.Plan())
+
+	source := mustRead(t, p)
+	m.SetPatchExec(true)
+	pl := m.Plan()
+	if pl == nil {
+		t.Fatalf("ticking the patch lost the plan: %v", m.PlanErr())
+	}
+	var patched string
+	for _, w := range pl.Writes {
+		if w.Path == p {
+			patched = string(w.Bytes)
+		}
+	}
+	if patched == "" {
+		t.Fatalf("the patch wrote no local entry:\n%s", planPaths(pl.Writes))
+	}
+	if patched == source {
+		t.Errorf("the offered patch is byte-identical to the source entry:\n%s", patched)
+	}
+	if got := execLine(t, patched); !desktop.HasFieldCode(got, "%u", "%U") {
+		t.Errorf("the patched Exec %q still cannot receive a URL", got)
+	}
+	noSelfDiffOps(t, pl)
+}
+
+// A1's other half: an Exec that carries no field code at all must still get
+// the checkbox, and the code it appends must be the standalone token the
+// catalog's own predicate counts (not merely a line that contains "%u").
+func TestAPatchForAPlainExecIsTokenExact(t *testing.T) {
+	f := newFixture(t)
+	p := writeUserEntry(t, f, "zennocode.desktop",
+		"[Desktop Entry]\nType=Application\nName=No Code\nExec=/usr/bin/miniapp\nIcon=miniapp\n")
+	m := f.model(t)
+
+	pickForHTTPS(t, m, "zennocode.desktop")
+	if label := m.PatchOffered(); label == "" {
+		t.Fatalf("an Exec with no field code got no patch offer: %+v", m.Plan().Warnings)
+	}
+	m.SetPatchExec(true)
+	pl := m.Plan()
+	if pl == nil {
+		t.Fatalf("ticking the patch lost the plan: %v", m.PlanErr())
+	}
+	var patched string
+	for _, w := range pl.Writes {
+		if w.Path == p {
+			patched = string(w.Bytes)
+		}
+	}
+	if patched == "" {
+		t.Fatalf("the patch wrote no local entry:\n%s", planPaths(pl.Writes))
+	}
+	if got := execLine(t, patched); !desktop.HasFieldCode(got, "%u", "%U") {
+		t.Errorf("the appended code is not a field code the catalog accepts: %q", got)
+	}
+	noSelfDiffOps(t, pl)
+	if err := m.Apply(); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if got := execLine(t, mustRead(t, p)); !desktop.HasFieldCode(got, "%u", "%U") {
+		t.Errorf("the entry on disk still cannot receive a URL: %q", got)
+	}
+}
+
+// A1 (c) — the wizard writes ONE Exec for the WHOLE selection, so its
+// NO_FIELD_CODE warning has to ask the union of the types, which is the
+// question wizardEntry itself answers when it picks the code. With text/plain
+// first in the list and x-scheme-handler/https second, the old types[0] test
+// stayed silent about a URL that would never reach the program.
+func TestWizardFieldCodeWarningAsksTheWholeSelection(t *testing.T) {
+	f := newFixture(t)
+	writeUserEntry(t, f, "zenkeep.desktop",
+		"[Desktop Entry]\nType=Application\nName=Keep\nExec=/opt/other %F\nIcon=miniapp\n")
+	m := f.model(t)
+
+	m.BeginWizard()
+	m.WizardSetBinary(filepath.Join(f.root, "usr", "bin", "miniapp"))
+	m.WizardSetID("zenkeep.desktop")
+	if !m.WizardData().EditExisting {
+		t.Fatalf("the wizard did not adopt the hand-made entry: %+v", m.WizardData())
+	}
+	for r := range m.WizardData().Roles {
+		m.WizardToggleRole(r, false)
+	}
+	m.WizardToggleRole(mime.RoleTextEditor, true) // a %F role, and first in the list
+	m.WizardSetOtherTypes("x-scheme-handler/https")
+	types := m.WizardTypes()
+	if len(types) < 2 || types[0] != mime.Type("text/plain") {
+		t.Fatalf("the selection must start with a type that wants %%F: %v", types)
+	}
+	w := wizardToPreview(t, m)
+	if !m.roleTable().WantsAny(types) {
+		t.Fatal("the premise is wrong: the selection wants no URL")
+	}
+	if !warnHas(w.Plan, mimeapps.WarnNoFieldCode, "%u") {
+		t.Errorf("a selection that wants a URL planned no NO_FIELD_CODE warning: %+v", w.Plan.Warnings)
 	}
 }
 

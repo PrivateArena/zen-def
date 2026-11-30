@@ -7,14 +7,19 @@
 #                          one receipt) and internal/config/config.go (zen-def's
 #                          own settings file, which is not part of that
 #                          document and must not pretend to be).
+# Both are enforced by ./check-gates.sh, which resolves per-file import aliases
+# (ots "os" is os) instead of grepping literals, and ignores comments. The
+# selftest builds a throwaway tree under /tmp with the shapes the old grep let
+# through and asserts each one; it is fast (<0.5s) and part of `make gates`.
 
 GO      ?= go
 BIN     := bin/zen-def
 CMD     := ./cmd/zen-def
 PKGS    := ./...
 RUNTIMESRC := internal cmd
+GATES   := ./check-gates.sh
 
-.PHONY: all build bin test short vet fmt gates no-exec-gate single-writer-gate interop demo-rooted demo-scratch clean
+.PHONY: all build bin test short vet fmt gates no-exec-gate single-writer-gate gate-selftest interop demo-rooted demo-scratch clean
 
 all: gates vet test
 
@@ -36,17 +41,18 @@ vet:
 fmt:
 	$(GO) fmt $(PKGS)
 
-gates: no-exec-gate single-writer-gate
+gates: no-exec-gate single-writer-gate gate-selftest
 
 no-exec-gate:
-	@out=$$(grep -rn --include='*.go' --exclude='*_test.go' -E '(^|[^[:alnum:]_./])os/exec|"os[/]exec"' $(RUNTIMESRC) 2>/dev/null || true); \
-	if [ -n "$$out" ]; then echo "FAIL: subprocess use in runtime code:"; echo "$$out"; exit 1; fi
-	@echo "OK   no-exec-gate (runtime code spawns no subprocesses)"
+	@$(GATES) no-exec-gate $(RUNTIMESRC)
 
 single-writer-gate:
-	@out=$$(grep -rn --include='*.go' --exclude='*_test.go' -E '\bos\.(Create|OpenFile|WriteFile|Rename|RenameFile|Remove|RemoveAll|Mkdir|MkdirAll|Truncate|Chmod|Chown)\(' internal cmd 2>/dev/null | grep -v '^internal/mimeapps/apply.go:' | grep -v '^internal/config/config.go:' || true); \
-	if [ -n "$$out" ]; then echo "FAIL: disk mutation outside apply.go and config.go:"; echo "$$out"; exit 1; fi
-	@echo "OK   single-writer-gate (one registry writer, one settings writer, both named)"
+	@$(GATES) single-writer-gate $(RUNTIMESRC)
+
+# The checker checks itself: aliased imports, syscall.Exec, the verbs the old
+# grep missed, and the doc-comment false positive that used to fail `make all`.
+gate-selftest:
+	@$(GATES) selftest
 
 # Oracle comparison: runs xdg-mime/gio/update-desktop-database only from _test.go.
 interop:

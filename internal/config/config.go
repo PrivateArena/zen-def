@@ -375,7 +375,10 @@ func (c *Config) Percent() string { return fmt.Sprintf("%.0f%%", c.Zoom*100) }
 // them share the writer would put "which file did we change and why" back in
 // question. The gate in the Makefile names this file for exactly that reason.
 //
-// The write is atomic (temp + rename), same discipline as apply.go.
+// The write is atomic (temp + rename), same discipline as apply.go, and the
+// modes are the ones named in internal/xdg/modes.go: a NEW settings file gets
+// xdg.UserSettingsFileMode in a xdg.UserSettingsDirMode directory, and a file
+// that already exists keeps the mode it has (F3, the registry writer's rule).
 func Save(l Location, c Config) error {
 	if l.Path == "" {
 		return fmt.Errorf("no settings file to write: neither a binary directory nor a config directory is available")
@@ -385,12 +388,25 @@ func Save(l Location, c Config) error {
 		return err
 	}
 	raw = append(raw, '\n')
+	// Decide the mode BEFORE the write: the file's own, when it is there, and
+	// the named default when it is not. A user who narrowed config.json to 0600
+	// must not have it widened back by a zoom keypress.
+	mode := xdg.UserSettingsFileMode
+	if fi, err := os.Stat(l.Path); err == nil && !fi.IsDir() {
+		mode = fi.Mode().Perm()
+	}
 	dir := filepath.Dir(l.Path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, xdg.UserSettingsDirMode); err != nil {
 		return fmt.Errorf("creating %s: %w", dir, err)
 	}
 	tmp := l.Path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	if err := os.WriteFile(tmp, raw, mode); err != nil {
+		return err
+	}
+	// os.WriteFile only applies perm when it CREATES the file; a leftover tmp
+	// from an interrupted write would keep its own mode, so name it explicitly.
+	if err := os.Chmod(tmp, mode); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, l.Path); err != nil {

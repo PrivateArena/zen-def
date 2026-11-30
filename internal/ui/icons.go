@@ -16,6 +16,8 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget/material"
 
+	"zen-def/internal/xdg"
+
 	_ "image/jpeg" // some icons on disk are JPEG
 	_ "image/png"  // …and most of them are PNG; both register a decoder
 )
@@ -218,13 +220,14 @@ func colorFor(id string) color.NRGBA {
 	return color.NRGBA{R: uint8(r * 255), G: uint8(g * 255), B: uint8(b * 255), A: 255}
 }
 
-// onColor picks black or white text for a badge of the given background.
+// onColor picks black or white text for a badge of the given background. The
+// darkness rule itself — threshold and weights — is owned by xdg.IsDarkRGB
+// (theme.go), the same question the KDE colour table asks; this only paints.
 func onColor(bg color.NRGBA) color.NRGBA {
-	lum := 0.299*float64(bg.R) + 0.587*float64(bg.G) + 0.114*float64(bg.B)
-	if lum > 150 {
-		return color.NRGBA{0x20, 0x20, 0x20, 0xff}
+	if xdg.IsDarkRGB(bg.R, bg.G, bg.B) {
+		return color.NRGBA{0xff, 0xff, 0xff, 0xff}
 	}
-	return color.NRGBA{0xff, 0xff, 0xff, 0xff}
+	return color.NRGBA{0x20, 0x20, 0x20, 0xff}
 }
 
 // hsl is the tiny converter the badge needs; pulling in a package for three

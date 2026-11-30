@@ -64,10 +64,10 @@ func (a *App) Claims(t mime.Type) bool {
 
 // HandlesFiles reports whether the Exec line can receive a file argument
 // (plan §5.3: %f %F %u %U %d %D %n %i).
-func (a *App) HandlesFiles() bool { return hasFieldCode(a.Exec, fileCodes...) }
+func (a *App) HandlesFiles() bool { return HasFieldCode(a.Exec, fileCodes...) }
 
 // HandlesURLs reports whether the Exec line can receive a URL (%u %U).
-func (a *App) HandlesURLs() bool { return hasFieldCode(a.Exec, urlCodes...) }
+func (a *App) HandlesURLs() bool { return HasFieldCode(a.Exec, urlCodes...) }
 
 // CatalogRank is the sort bucket Catalog orders by: 0 = visible with a
 // reachable Exec, 1 = visible but damaged (no Exec, dead binary), 2 =

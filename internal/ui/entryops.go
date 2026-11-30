@@ -505,7 +505,9 @@ func (m *Model) wizardTypes() []mime.Type {
 	seen := map[mime.Type]bool{}
 	var out []mime.Type
 	add := func(t mime.Type) {
-		n := mime.Normalize(t)
+		// Canonical first: the wizard writes the key a consumer will ask with
+		// on this machine, not the spelling the bundle happened to ship.
+		n := m.db.Canonical(t)
 		if n == "" || seen[n] {
 			return
 		}
@@ -786,7 +788,12 @@ func (m *Model) BuildWizardPlan() {
 				Msg: fmt.Sprintf("%s is not in the system database — it is still written and readable (F9)", t)})
 		}
 	}
-	if m.roleTable().WantsURLs(types[0]) && !strings.Contains(en.Exec, "%u") && !strings.Contains(en.Exec, "%U") {
+	// The same question wizardEntry asked when it picked the field code: the
+	// WHOLE selection goes into ONE Exec, so the union of the types decides
+	// (WantsAny), and the token-exact HasFieldCode decides what an Exec takes
+	// (A1: WantsURLs(types[0]) plus strings.Contains used to disagree with the
+	// catalog badge and with the code the wizard had just written).
+	if m.mimeWantsAny(types) && !desktop.HasFieldCode(en.Exec, "%u", "%U") {
 		p.AddWarn(mimeapps.Warning{Code: mimeapps.WarnNoFieldCode,
 			Msg: "Exec has no %u, so a URL would not reach the program (D9)."})
 	}

@@ -410,7 +410,7 @@ func TestRoleStripPlansEveryTypeInOnePreview(t *testing.T) {
 			seen[mime.Type(o.Key)] = true
 		}
 	}
-	for _, typ := range []string{"x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml", "text/xml"} {
+	for _, typ := range []string{"x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml", "application/xml"} {
 		if !seen[mime.Type(typ)] {
 			t.Errorf("the bundle missed %s (ops: %v)", typ, seen)
 		}
@@ -472,6 +472,52 @@ func TestRoleStripWarnsAndPatchesAMissingFieldCode(t *testing.T) {
 	if !patched {
 		t.Errorf("the patch option wrote no local entry:\n%s", planPaths(p.Writes))
 	}
+}
+
+// The patch step has ONE owner: BuildPlan calls addPatchExec for both the
+// single-type and the role path. rolePlan calling it too put the same entry
+// Write and the same Exec Op into the plan twice, so the preview counted files
+// that would be written once (and listed the diff twice).
+func TestRolePatchExecIsAddedOnce(t *testing.T) {
+	f := newFixture(t)
+	f.registry("[Default Applications]\ntext/plain=org.kde.kate.desktop\n")
+	m := f.model(t)
+	m.ChooseRole(mime.RoleWebBrowser)
+	i := candidateIndex(m.detail, "miniapp.desktop")
+	if i < 0 {
+		t.Fatal("miniapp.desktop is not a candidate")
+	}
+	m.PickCandidate(i)
+	m.SetPatchExec(true)
+	m.BuildPlan()
+	p := m.Plan()
+	if p == nil {
+		t.Fatalf("no plan: %v", m.PlanErr())
+	}
+	var entryWrites, cacheWrites, entryOps int
+	for _, w := range p.Writes {
+		switch filepath.Base(w.Path) {
+		case "miniapp.desktop":
+			entryWrites++
+		case "mimeinfo.cache":
+			cacheWrites++
+		}
+	}
+	for _, o := range p.Ops {
+		if filepath.Base(o.Path) == "miniapp.desktop" && o.Group == "Desktop Entry" && o.Key == "Exec" {
+			entryOps++
+		}
+	}
+	if entryWrites != 1 {
+		t.Errorf("the plan carries %d miniapp.desktop writes, want 1:\n%s", entryWrites, planPaths(p.Writes))
+	}
+	if entryOps != 1 {
+		t.Errorf("the plan carries %d miniapp.desktop Exec ops, want 1: %+v", entryOps, p.Ops)
+	}
+	if cacheWrites != 1 {
+		t.Errorf("the plan carries %d mimeinfo.cache writes, want 1:\n%s", cacheWrites, planPaths(p.Writes))
+	}
+	noSelfDiffOps(t, p)
 }
 
 // ------------------------------------------------------------------ editor ---

@@ -768,6 +768,28 @@ func TestBuiltinExtsWhenNoGlobFilesAtAll(t *testing.T) {
 	}
 }
 
+// TestBuiltinExtsCarryDefaultWeight is item 7's lock: the synthetic globs2
+// line of the fallback ladder spells its weight as defaultWeight (globs.go
+// owns the number), not as a copied literal. Change the constant and every
+// built-in rule must follow it, or this fails.
+func TestBuiltinExtsCarryDefaultWeight(t *testing.T) {
+	dir := t.TempDir()
+	mustFile(t, filepath.Join(dir, "types"), "text/plain\n")
+	d, rep := loadDirs([]string{dir}, Extra{})
+	if rep.Globs == 0 {
+		t.Fatal("the built-in extension table did not kick in")
+	}
+	if len(d.rules) == 0 {
+		t.Fatal("no rules to check")
+	}
+	for _, r := range d.rules {
+		if r.weight != defaultWeight {
+			t.Fatalf("built-in rule %q carries weight %d, want defaultWeight (%d): "+
+				"the synthetic line re-spells the number", r.pattern, r.weight, defaultWeight)
+		}
+	}
+}
+
 // TestGarbageLinesAreCountedNotFatal: short, wrong and unparseable lines are
 // skipped and counted, and the good lines still load.
 func TestGarbageLinesAreCountedNotFatal(t *testing.T) {

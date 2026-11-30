@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"zen-def/internal/xdg"
 )
 
 // This file is the module's only disk writer. make single-writer-gate fails if a
@@ -20,10 +22,11 @@ import (
 // The sequence per file, in the order the caller listed them (§5.4):
 //
 //	re-read and compare the sha256 captured when the plan was made
-//	MkdirAll(dir, 0700)
+//	MkdirAll(dir, xdg.UserRegistryDirMode)
 //	symlink → write THROUGH the resolved target (F12: dotfiles repositories)
 //	temp file in the same directory, ".name.zen-def-<n>.tmp", O_CREATE|O_EXCL
-//	write, Sync, Chmod to the ORIGINAL mode (0600 for a new file), Rename
+//	write, Sync, Chmod to the ORIGINAL mode (xdg.UserRegistryFileMode for a new
+//	file), Rename
 //	open(dir), Sync
 //
 // A fingerprint mismatch stops everything before the first byte is written. An
@@ -32,12 +35,6 @@ import (
 // "registered but not yet default" a finishable state, and "half a registry" not.
 
 const (
-	// newFileMode is what a file we create gets (GLib's own choice). An existing
-	// file always keeps its mode — we never widen it (F3: the live registry is
-	// 0644 and stays 0644; a competitor changed 0640 to 0644).
-	newFileMode fs.FileMode = 0o600
-	// dirMode is for directories that do not exist yet.
-	dirMode fs.FileMode = 0o700
 	// tempInfix marks a scratch file. The leading dot and the ".tmp" ending keep
 	// it out of every "*.list" and "*.desktop" glob, and it is removed on every
 	// path, so nothing is left behind for a watcher to find.
@@ -47,10 +44,10 @@ const (
 // Write is one file the tool intends to put on disk: the bytes, the mode, and
 // the fingerprint of the bytes the plan was derived from.
 //
-// Mode 0 means "keep what the file has; use 0600 if it is new". BaseHash is the
-// sha256 of the content the plan was built from (Doc.Hash); the zero value means
-// "no staleness check" and is only right for a file rendered from scratch whose
-// previous content nobody read.
+// Mode 0 means "keep what the file has; use xdg.UserRegistryFileMode if it is
+// new". BaseHash is the sha256 of the content the plan was built from
+// (Doc.Hash); the zero value means "no staleness check" and is only right for
+// a file rendered from scratch whose previous content nobody read.
 //
 // Delete turns the entry into a REMOVAL of Path instead of a write: this is the
 // module's only delete primitive, so "Remove local entry…" (phase 7) goes
@@ -171,16 +168,17 @@ func writeOne(w Write) (result, error) {
 
 	// An existing file ALWAYS keeps its own mode (F3: the live registry is 0644
 	// and stays 0644; a competitor turned 0640 into 0644). Write.Mode is the
-	// creation mode for a file that does not exist yet, defaulting to 0600.
+	// creation mode for a file that does not exist yet, defaulting to
+	// xdg.UserRegistryFileMode.
 	mode := w.Mode
 	if fi != nil {
 		mode = fi.Mode().Perm()
 	} else if mode == 0 {
-		mode = newFileMode
+		mode = xdg.UserRegistryFileMode
 	}
 
 	dir := filepath.Dir(target)
-	if err := os.MkdirAll(dir, dirMode); err != nil {
+	if err := os.MkdirAll(dir, xdg.UserRegistryDirMode); err != nil {
 		return res, fmt.Errorf("%s: %w", dir, err)
 	}
 	if viaSymlink != "" {
@@ -223,7 +221,7 @@ func writeOne(w Write) (result, error) {
 func createTemp(dir, base string) (string, *os.File, error) {
 	for attempt := 0; attempt < 8; attempt++ {
 		tmp := filepath.Join(dir, tempName(base, attempt))
-		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, newFileMode)
+		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, xdg.UserRegistryFileMode)
 		if err == nil {
 			return tmp, f, nil
 		}
@@ -330,7 +328,7 @@ func PatchKV(path, key, value string) (Write, error) {
 	if strings.ContainsAny(key, "=\n\r") {
 		return Write{}, fmt.Errorf("mimeapps: %q is not a key", key)
 	}
-	d, err := Missing(path, newFileMode)
+	d, err := Missing(path, xdg.UserRegistryFileMode)
 	if err != nil {
 		return Write{}, err
 	}

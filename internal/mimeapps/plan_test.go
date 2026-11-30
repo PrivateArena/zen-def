@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"zen-def/internal/mime"
+	"zen-def/internal/xdg"
 )
 
 // TestNoop is D14/§5.4: a plan whose value is already there produces zero writes
@@ -511,5 +512,52 @@ func TestPlanSetDefaultsIsOneWritePerFile(t *testing.T) {
 	// An empty list is refused rather than producing a surprise empty plan.
 	if _, err := PlanSetDefaults(s.Env, d, nil, PlanOptions{}); err == nil {
 		t.Error("PlanSetDefaults accepted an empty list")
+	}
+}
+
+// TestShadowDecisionsComeFromWinningShadow is item 3's lock: both plan-side
+// helpers ask xdg.Env.WinningShadow, they do not re-derive the rule. The
+// SHADOWED warning is the winner's Why verbatim, the shadow Write is the
+// winner's Path, and the refusal when nobody wins names xdg.ShadowGlob() —
+// the pattern owned by xdg, not a re-typed "*-mimeapps.list".
+func TestShadowDecisionsComeFromWinningShadow(t *testing.T) {
+	s := newScratchDesktop(t, "XFCE")
+	reg := s.put(".config/mimeapps.list", "[Default Applications]\ntext/plain=kate.desktop\n", 0o644)
+	s.put(".config/xfce-mimeapps.list", "[Default Applications]\ntext/plain=dolphin.desktop\n", 0o644)
+	win, ok := s.Env.WinningShadow()
+	if !ok {
+		t.Fatal("the fixture must have a winning shadow")
+	}
+
+	d := mustLoad(t, reg)
+	p, err := PlanSetDefault(s.Env, d, mime.Type("text/plain"), "firefox.desktop", PlanOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if codeCount(p, WarnShadowed) != 1 {
+		t.Fatalf("want one SHADOWED warning: %+v", p.Warnings)
+	}
+	if got := p.Warnings[codeIndex(p, WarnShadowed)].Msg; got != win.Why {
+		t.Errorf("the warning re-derived its own sentence; want WinningShadow().Why:\n got %q\nwant %q", got, win.Why)
+	}
+
+	d2 := mustLoad(t, reg)
+	p2, err := PlanSetDefault(s.Env, d2, mime.Type("text/plain"), "firefox.desktop", PlanOptions{AlsoWriteShadow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p2.Writes) != 2 || p2.Writes[1].Path != win.Path {
+		t.Errorf("shadow write is not the WinningShadow path: %+v", p2.Writes)
+	}
+
+	// No winner: the refusal names the file pattern from xdg.
+	plain := newScratch(t)
+	d3 := mustWriteAndLoadMissing(t, plain.Registry())
+	_, err = PlanSetDefault(plain.Env, d3, mime.Type("text/plain"), "x.desktop", PlanOptions{AlsoWriteShadow: true})
+	if err == nil {
+		t.Fatal("AlsoWriteShadow with no winning shadow must be an error, not a lie")
+	}
+	if !strings.Contains(err.Error(), xdg.ShadowGlob()) {
+		t.Errorf("refusal %q does not name xdg.ShadowGlob() (%q)", err, xdg.ShadowGlob())
 	}
 }

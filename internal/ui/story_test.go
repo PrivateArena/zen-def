@@ -679,7 +679,7 @@ func (s *story) checkRegistry(t *testing.T) {
 		}
 	}
 	// Exactly the five WebBrowser types, in both sections.
-	for _, typ := range []string{"x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml", "text/xml"} {
+	for _, typ := range []string{"x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml", "application/xml"} {
 		if _, ok := defs[typ]; !ok {
 			t.Errorf("[Default Applications] has no line for %s:\n%s", typ, got)
 		}

@@ -7,3 +7,8 @@
 # text/x-restructuredtext is the [historical] pre-1.4 name of text/x-rst.
 image/vnd.mozilla.apng image/apng
 text/x-restructuredtext text/x-rst
+# [added] verbatim from lines 308 and 328 of the real 2.5.1 aliases: the two
+# spellings the shipped role bundles used to name. They let a test ask the
+# strip with the canonical name and still find the role (mime.DB.Canonical).
+text/xml application/xml
+video/x-matroska video/matroska

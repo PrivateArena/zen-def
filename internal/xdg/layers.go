@@ -12,7 +12,10 @@ import (
 // UI prints as the provenance badge ("shadow", "system", "defaults").
 type LayerKind uint8
 
-// The registry layers, in decreasing precedence (plan §5.1).
+// The registry layer kinds. This block is a DECLARATION list, not an order:
+// registry precedence is owned by registrySteps below, which is the only
+// thing RegistryLayers walks. Do not rank by the numeric values or by the
+// declaration order here.
 const (
 	// LayerShadowRegistry is $ConfigHome/<desktop>-mimeapps.list: it beats the
 	// user registry for GLib, and for xdg-mime too when it names the session
@@ -25,10 +28,10 @@ const (
 	LayerConfigDirs
 	// LayerLegacy is the deprecated $DataHome/applications/mimeapps.list (F4).
 	LayerLegacy
-	// LayerDataApps is <dir>/applications/mimeapps.list from $XDG_DATA_DIRS.
-	LayerDataApps
 	// LayerDefaults is a vendor defaults.list: never user-writable.
 	LayerDefaults
+	// LayerDataApps is <dir>/applications/mimeapps.list from $XDG_DATA_DIRS.
+	LayerDataApps
 	// LayerUserApps is $DataHome/applications: the directory a registered
 	// portable .desktop is written into (plan T1), and the first place the
 	// catalog is read from.
@@ -71,16 +74,29 @@ type Layer struct {
 	Writable bool // this tool may write the file (user registry, shadow on opt-in)
 }
 
+// ShadowName is the file name a desktop token gets for its registry: the ONE
+// spelling of the <desktop>-mimeapps.list rule. ShadowName("XFCE") ==
+// "xfce-mimeapps.list". The token is trimmed and lower-cased because that is
+// what GLib and xdg-mime do; an empty token yields the plain registry name,
+// which is what RegistryPath relies on for the unshadowed file.
+func ShadowName(desktopPart string) string {
+	return strings.ToLower(strings.TrimSpace(desktopPart)) + registrySuffix
+}
+
+// ShadowGlob is the file-name pattern that matches every shadow registry —
+// "*" plus the suffix ShadowName appends, so a matcher can never drift from
+// the constructor.
+func ShadowGlob() string { return "*" + registrySuffix }
+
 // RegistryPath is the registry file name for one directory and desktop token:
 // RegistryPath("/home/u/.config", "XFCE") == "/home/u/.config/xfce-mimeapps.list",
 // RegistryPath("/etc/xdg", "") == "/etc/xdg/mimeapps.list".
-// The desktop part is lower-cased because that is what GLib and xdg-mime do.
+// It is the path builder over ShadowName, the owner of the name rule.
 func RegistryPath(dir, desktopPart string) string {
 	if dir == "" {
 		return ""
 	}
-	name := strings.ToLower(strings.TrimSpace(desktopPart)) + registrySuffix
-	return filepath.Join(dir, name)
+	return filepath.Join(dir, ShadowName(desktopPart))
 }
 
 const (
@@ -111,23 +127,95 @@ func (e Env) DesktopIDPart() string {
 // SessionType is $XDG_SESSION_TYPE ("x11", "wayland", "tty", "").
 func (e Env) SessionType() string { return e.sessionType }
 
+// layerCandidate is one file a precedence step offers. missingOK says the
+// file is kept as a layer even when it is not on disk (provenance: the UI
+// names the places it asked); false means "list it only when it is really
+// there", which keeps the table readable on a bare system.
+type layerCandidate struct {
+	path      string
+	missingOK bool
+}
+
+// layerStep is one rung of registry precedence: the kind it produces, and
+// the files it offers, left to right. THE ORDER OF registrySteps IS THE
+// PRECEDENCE (plan §5.1, F15 as corrected by F22/F25/F26 — leftmost wins
+// everywhere, nothing is reversed): RegistryLayers walks the table and
+// nothing else decides. To change which file wins, move a step in the table.
+type layerStep struct {
+	kind       LayerKind
+	writable   bool
+	candidates func(e Env) []layerCandidate
+}
+
+// registrySteps is the single source of truth for registry precedence.
+var registrySteps = []layerStep{
+	// 1. The session shadow. It is a layer only when XDG_CURRENT_DESKTOP is
+	// set and non-empty (F22, corrected): with the variable unset neither
+	// GLib nor xdg-mime reads any *-mimeapps.list, and there is no "xfce"
+	// fallback — the old one was a measurement error. The file itself may be
+	// missing: it is still the layer the session would use the moment it
+	// appears (F7), so it is kept for provenance.
+	{kind: LayerShadowRegistry, writable: true, candidates: func(e Env) []layerCandidate {
+		part := e.DesktopIDPart()
+		if part == "" {
+			return nil
+		}
+		return []layerCandidate{{RegistryPath(e.ConfigHome, part), true}}
+	}},
+	// 2. The user registry: the file we always write.
+	{kind: LayerUser, writable: true, candidates: func(e Env) []layerCandidate {
+		if e.ConfigHome == "" {
+			return nil
+		}
+		return []layerCandidate{{filepath.Join(e.ConfigHome, registryName), true}}
+	}},
+	// 3. $XDG_CONFIG_DIRS left to right: the leftmost dir wins (F25), and
+	// inside one dir the prefixed file beats the plain one.
+	{kind: LayerConfigDirs, candidates: func(e Env) []layerCandidate {
+		var out []layerCandidate
+		for _, dir := range e.ConfigDirs {
+			if e.MenuPrefix != "" {
+				out = append(out, layerCandidate{filepath.Join(dir, strings.ToLower(e.MenuPrefix)+registryName), false})
+			}
+			out = append(out, layerCandidate{filepath.Join(dir, registryName), true})
+		}
+		return out
+	}},
+	// 4. The deprecated user file (F4), listed only when it is really there.
+	{kind: LayerLegacy, candidates: func(e Env) []layerCandidate {
+		return []layerCandidate{{filepath.Join(e.DataHome, appsSubdir, registryName), false}}
+	}},
+	// 5. Vendor defaults (F26): the user data home first, then every data
+	// directory left to right, <prefix>defaults.list before defaults.list.
+	// DataDirs starts with DataHome, so the plain user file added first is
+	// never repeated; a prefixed user file, if one exists, slots in at the
+	// head of the data-dir pass. Nothing under $XDG_CONFIG_DIRS belongs in
+	// this block: neither GLib nor xdg-mime reads it (F26).
+	{kind: LayerDefaults, candidates: func(e Env) []layerCandidate {
+		out := []layerCandidate{{filepath.Join(e.DataHome, appsSubdir, defaultsName), false}}
+		for _, dir := range e.DataDirs {
+			if e.MenuPrefix != "" {
+				out = append(out, layerCandidate{filepath.Join(dir, appsSubdir, strings.ToLower(e.MenuPrefix)+defaultsName), false})
+			}
+			out = append(out, layerCandidate{filepath.Join(dir, appsSubdir, defaultsName), false})
+		}
+		return out
+	}},
+	// 6. Each data directory's applications file, left to right. DataDirs
+	// starts with DataHome, whose file was layer 4, so 6 never repeats 4.
+	{kind: LayerDataApps, candidates: func(e Env) []layerCandidate {
+		var out []layerCandidate
+		for _, dir := range e.DataDirs {
+			out = append(out, layerCandidate{filepath.Join(dir, appsSubdir, registryName), false})
+		}
+		return out
+	}},
+}
+
 // RegistryLayers returns every registry file that takes part in a lookup,
-// highest precedence first. Missing files are kept (provenance) for the
-// locations a user or a distro is expected to put them; the more exotic
-// locations (legacy, data dirs, defaults) are listed only when the file is
-// really there, so the table stays readable on a bare system.
-//
-// Order (plan §5.1, F15 as corrected by F22/F25/F26 — leftmost wins
-// everywhere, nothing is reversed):
-//
-//  1. $ConfigHome/<desktop>-mimeapps.list   LayerShadowRegistry (only when
-//     XDG_CURRENT_DESKTOP is set and non-empty — F22)
-//  2. $ConfigHome/mimeapps.list              LayerUser
-//  3. $ConfigDirs[i]/[<prefix>]mimeapps.list, i left to right  LayerConfigDirs
-//  4. $DataHome/applications/mimeapps.list   LayerLegacy
-//  5. $DataHome/applications/defaults.list, then
-//     $DataDirs[i]/applications/[<prefix>]defaults.list, left to right  LayerDefaults
-//  6. $DataDirs[i]/applications/mimeapps.list, i left to right   LayerDataApps
+// highest precedence first, by walking registrySteps — the owner of the
+// order (see the table for the per-rung rules). Missing files are kept
+// (provenance) where a user or a distro is expected to put them.
 //
 // A *-mimeapps.list for a DIFFERENT desktop than the session is dormant
 // (F22): it is reported by ShadowRegistries as a note but never becomes a
@@ -152,53 +240,11 @@ func (e Env) RegistryLayers() []Layer {
 		out = append(out, Layer{Path: e.ResolvePath(clean), Kind: kind, Writable: writable})
 	}
 
-	// 1. the session shadow. It is a layer only when XDG_CURRENT_DESKTOP is
-	// set and non-empty (F22, corrected): with the variable unset neither
-	// GLib nor xdg-mime reads any *-mimeapps.list, and there is no "xfce"
-	// fallback — the old one was a measurement error. The file itself may be
-	// missing: it is still the layer the session would use the moment it
-	// appears (F7), so it is kept for provenance.
-	if part := e.DesktopIDPart(); part != "" {
-		add(RegistryPath(e.ConfigHome, part), LayerShadowRegistry, true, true)
-	}
-
-	// 2. the user registry: the file we always write.
-	if e.ConfigHome != "" {
-		add(filepath.Join(e.ConfigHome, registryName), LayerUser, true, true)
-	}
-
-	// 3. $XDG_CONFIG_DIRS left to right: the leftmost dir wins (F25), and
-	// inside one dir the prefixed file beats the plain one.
-	for _, dir := range e.ConfigDirs {
-		if e.MenuPrefix != "" {
-			add(filepath.Join(dir, strings.ToLower(e.MenuPrefix)+registryName), LayerConfigDirs, false, false)
+	for _, step := range registrySteps {
+		for _, c := range step.candidates(e) {
+			add(c.path, step.kind, step.writable, c.missingOK)
 		}
-		add(filepath.Join(dir, registryName), LayerConfigDirs, false, true)
 	}
-
-	// 4. the deprecated user file (F4), listed only when it is really there.
-	add(filepath.Join(e.DataHome, appsSubdir, registryName), LayerLegacy, false, false)
-
-	// 5. vendor defaults (F26): the user data home first, then every data
-	// directory left to right, <prefix>defaults.list before defaults.list.
-	// DataDirs starts with DataHome, so the plain user file added first is
-	// never repeated; a prefixed user file, if one exists, slots in at the
-	// head of the data-dir pass. Nothing under $XDG_CONFIG_DIRS belongs in
-	// this block: neither GLib nor xdg-mime reads it (F26).
-	add(filepath.Join(e.DataHome, appsSubdir, defaultsName), LayerDefaults, false, false)
-	for _, dir := range e.DataDirs {
-		if e.MenuPrefix != "" {
-			add(filepath.Join(dir, appsSubdir, strings.ToLower(e.MenuPrefix)+defaultsName), LayerDefaults, false, false)
-		}
-		add(filepath.Join(dir, appsSubdir, defaultsName), LayerDefaults, false, false)
-	}
-
-	// 6. each data directory's applications file, left to right. DataDirs
-	// starts with DataHome, whose file was layer 4, so 6 never repeats 4.
-	for _, dir := range e.DataDirs {
-		add(filepath.Join(dir, appsSubdir, registryName), LayerDataApps, false, false)
-	}
-
 	return out
 }
 
@@ -262,7 +308,7 @@ func (e Env) ShadowRegistries() []Shadow {
 	out := make([]Shadow, 0, len(desktops))
 	for _, d := range desktops {
 		s := Shadow{
-			Path:    e.ResolvePath(filepath.Join(e.ConfigHome, d+registrySuffix)),
+			Path:    e.ResolvePath(filepath.Join(e.ConfigHome, ShadowName(d))),
 			Desktop: d,
 		}
 		s.Wins, s.Why = e.shadowVerdict(d, part)
@@ -276,7 +322,7 @@ func (e Env) ShadowRegistries() []Shadow {
 // file, and only when XDG_CURRENT_DESKTOP is set and non-empty; any other
 // *-mimeapps.list is dormant.
 func (e Env) shadowVerdict(desktop, part string) (bool, string) {
-	name := desktop + registrySuffix
+	name := ShadowName(desktop)
 	if part != "" && desktop == part {
 		return true, fmt.Sprintf(
 			"%s is the session desktop file: both GLib and xdg-mime read %s, and it shadows %s. "+
@@ -294,6 +340,20 @@ func (e Env) shadowVerdict(desktop, part string) (bool, string) {
 		name, session, desktop, registryName, desktop)
 }
 
+// WinningShadow is the ONE place that decides "does a shadow beat what we
+// are about to write, and which file": the existing $ConfigHome/*-mimeapps.list
+// that Wins for BOTH consumers right now (F22). ok is false when there is
+// none. Every caller — write targets, plan warnings, the shadow write —
+// asks this question here, never by re-scanning ShadowRegistries.
+func (e Env) WinningShadow() (Shadow, bool) {
+	for _, s := range e.ShadowRegistries() {
+		if s.Wins && s.Path != "" {
+			return s, true
+		}
+	}
+	return Shadow{}, false
+}
+
 // EffectiveWriteTargets are the files a plan may have to touch to actually
 // change behaviour: our registry, plus the shadow that beats it for this
 // session (so the preview can offer the same patch against it, D16). A
@@ -304,10 +364,8 @@ func (e Env) EffectiveWriteTargets() []string {
 	if p := e.RegistryWriteTarget(); p != "" {
 		out = append(out, p)
 	}
-	for _, s := range e.ShadowRegistries() {
-		if s.Wins && s.Path != "" && !contains(out, s.Path) {
-			out = append(out, s.Path)
-		}
+	if s, ok := e.WinningShadow(); ok && !contains(out, s.Path) {
+		out = append(out, s.Path)
 	}
 	return out
 }
@@ -423,27 +481,18 @@ func (e Env) LocaleCandidates() []string {
 	return out
 }
 
-// gtkIconThemeName reads gtk-icon-theme-name from the user's GTK settings
-// (gtk-3.0 first, then gtk-4.0, then gtk-2.0). "" when unset — it is a hint,
-// never an error. Read-only, honours Root.
+// gtkIconThemeName reads gtk-icon-theme-name from the user's GTK settings,
+// walking gtkSettingsSubdirs (the owner of the order) and taking the first
+// file that speaks. "" when unset — it is a hint, never an error.
+// Read-only, honours Root, and parses through settingValues like every other
+// settings question — no second INI reader.
 func (e Env) gtkIconThemeName() string {
 	if e.ConfigHome == "" {
 		return ""
 	}
-	for _, sub := range []string{"gtk-3.0", "gtk-4.0", "gtk-2.0"} {
-		data, err := os.ReadFile(e.ResolvePath(filepath.Join(e.ConfigHome, sub, "settings.ini")))
-		if err != nil {
-			continue
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-			key, value, ok := strings.Cut(line, "=")
-			if !ok || strings.TrimSpace(key) != "gtk-icon-theme-name" {
-				continue
-			}
-			if value = strings.TrimSpace(value); value != "" {
-				return value
-			}
+	for _, sub := range gtkSettingsSubdirs {
+		if vals := e.settingValues(filepath.Join(sub, "settings.ini"), gtkIconThemeKeys); len(vals) > 0 {
+			return vals[0]
 		}
 	}
 	return ""

@@ -22,7 +22,7 @@ func TestRoleOfSchemeHandler(t *testing.T) {
 		{"X-Scheme-Handler/HTTPS", RoleWebBrowser, true}, // compared normalised (F23)
 		{"text/html", RoleWebBrowser, true},
 		{"application/xhtml+xml", RoleWebBrowser, true},
-		{"text/xml", RoleWebBrowser, true},
+		{"application/xml", RoleWebBrowser, true},
 		{"x-scheme-handler/mailto", RoleMailReader, true},
 		{"mailto", RoleMailReader, true}, // the bare scheme, both spellings
 		{"text/rfc822-headers", RoleMailReader, true},
@@ -32,7 +32,7 @@ func TestRoleOfSchemeHandler(t *testing.T) {
 		{"x-scheme-handler/term", RoleTerminal, true},
 		{"image/png", RoleImages, true},
 		{"application/pdf", RolePDF, true},
-		{"video/x-matroska", RoleVideo, true},
+		{"video/matroska", RoleVideo, true},
 		{"x-scheme-handler/magnet", "", false}, // in builtinSchemes, in no role
 		{"application/octet-stream", "", false},
 		{"text/HTML;", "", false}, // a malformed name is not a role key either
@@ -47,7 +47,7 @@ func TestRoleOfSchemeHandler(t *testing.T) {
 	web := tbl.Types(RoleWebBrowser)
 	want := []Type{
 		"x-scheme-handler/http", "x-scheme-handler/https",
-		"text/html", "application/xhtml+xml", "text/xml",
+		"text/html", "application/xhtml+xml", "application/xml",
 	}
 	if len(web) != len(want) {
 		t.Fatalf("tbl.Types(WebBrowser) = %v, want %v", web, want)
@@ -95,7 +95,7 @@ func TestRoleWantsURLs(t *testing.T) {
 		{"x-scheme-handler/https", true},
 		{"x-scheme-handler/http", true},
 		{"text/html", true},
-		{"text/xml", true},
+		{"application/xml", true},
 		{"x-scheme-handler/mailto", true},
 		{"mailto", true},
 		{"text/rfc822-headers", true},

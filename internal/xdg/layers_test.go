@@ -1,6 +1,7 @@
 package xdg
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -519,4 +520,197 @@ func TestIconDirsOrder(t *testing.T) {
 		"/usr/local/share/icons/hicolor",
 		"/usr/share/icons/hicolor",
 	})
+}
+
+// TestRegistryStepsOwnPrecedence is the anti-drift lock for item 1 of the
+// duplication audit: registrySteps is the ONE precedence table, and its
+// order must equal both the plan §5.1 answer (the hardcoded want below) and
+// what RegistryLayers actually emits on a fully populated environment.
+// Reordering the table, or letting RegistryLayers grow a second, bypassing
+// order, fails this test.
+func TestRegistryStepsOwnPrecedence(t *testing.T) {
+	// The truth plan §5.1 (F15 as corrected by F22/F25/F26) states, kinds
+	// only: shadow, user, config-dirs, legacy, defaults, data-apps. Note the
+	// two ways the old iota comment got it wrong: defaults BEFORE data-apps,
+	// and the declaration order agreeing with neither.
+	want := []LayerKind{LayerShadowRegistry, LayerUser, LayerConfigDirs, LayerLegacy, LayerDefaults, LayerDataApps}
+
+	var table []LayerKind
+	for _, st := range registrySteps {
+		table = append(table, st.kind)
+	}
+	failList(t, "registrySteps order", kindStrings(table), kindStrings(want))
+
+	// A fully populated environment: every rung really exists, so every step
+	// must show up in the output, in table order.
+	root := t.TempDir()
+	const home = "/home/u"
+	files := []string{
+		home + "/.config/xfce-mimeapps.list",
+		home + "/.config/mimeapps.list",
+		"/etc/xdg/mimeapps.list",
+		home + "/.local/share/applications/mimeapps.list",
+		home + "/.local/share/applications/defaults.list",
+		"/usr/local/share/applications/defaults.list",
+		"/usr/local/share/applications/mimeapps.list",
+		"/usr/share/applications/defaults.list",
+		"/usr/share/applications/mimeapps.list",
+	}
+	for _, rel := range files {
+		mustFile(t, filepath.Join(root, rel), "")
+	}
+	e := fixtureEnv(t, map[string]string{"XDG_CURRENT_DESKTOP": "XFCE"}, root)
+
+	var emitted []LayerKind
+	for _, l := range e.RegistryLayers() {
+		emitted = append(emitted, l.Kind)
+	}
+	failList(t, "RegistryLayers kind order (first appearance)", kindStrings(firstSeenKinds(emitted)), kindStrings(want))
+	seen := map[LayerKind]bool{}
+	for _, k := range emitted {
+		seen[k] = true
+	}
+	for _, st := range registrySteps {
+		if !seen[st.kind] {
+			t.Errorf("step %s produced no layer on a fully populated env", st.kind)
+		}
+	}
+}
+
+func kindStrings(ks []LayerKind) []string {
+	out := make([]string, 0, len(ks))
+	for _, k := range ks {
+		out = append(out, k.String())
+	}
+	return out
+}
+
+func firstSeenKinds(ks []LayerKind) []LayerKind {
+	seen := map[LayerKind]bool{}
+	var out []LayerKind
+	for _, k := range ks {
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// TestShadowNameAndShadowGlobAgree locks item 2: the <desktop>-mimeapps.list
+// rule has ONE constructor (ShadowName), the match pattern is derived from
+// the same suffix (ShadowGlob), RegistryPath is only a path builder over
+// ShadowName, and ShadowRegistries reports exactly the files ShadowName
+// names. A re-typed literal anywhere would have to survive this.
+func TestShadowNameAndShadowGlobAgree(t *testing.T) {
+	if got := ShadowName("XFCE"); got != "xfce-mimeapps.list" {
+		t.Errorf(`ShadowName("XFCE") = %q`, got)
+	}
+	if got := ShadowName(" GNOME "); got != "gnome-mimeapps.list" {
+		t.Errorf("ShadowName must trim+lower the token: %q", got)
+	}
+	for _, part := range []string{"xfce", "GNOME", " kde "} {
+		ok, err := filepath.Match(ShadowGlob(), ShadowName(part))
+		if err != nil || !ok {
+			t.Errorf("ShadowGlob() %q does not match ShadowName(%q): %v", ShadowGlob(), part, err)
+		}
+	}
+	// The plain user registry is NOT a shadow: the glob must not swallow it.
+	if ok, _ := filepath.Match(ShadowGlob(), registryName); ok {
+		t.Errorf("ShadowGlob %q matches the plain registry name", ShadowGlob())
+	}
+	// RegistryPath is the path builder over ShadowName, never a second name rule.
+	for _, part := range []string{"", "XFCE", "kde"} {
+		if got, want := RegistryPath("/d", part), filepath.Join("/d", ShadowName(part)); got != want {
+			t.Errorf("RegistryPath(/d,%q) = %q, want %q", part, got, want)
+		}
+	}
+	// And the files ShadowRegistries finds are addressed as Join(ConfigHome,
+	// ShadowName(desktop)) — one spelling, checked against the real listing.
+	root := t.TempDir()
+	const home = "/home/u"
+	mustFile(t, filepath.Join(root, home, ".config", "mimeapps.list"), "")
+	mustFile(t, filepath.Join(root, home, ".config", "xfce-mimeapps.list"), "")
+	e := fixtureEnv(t, map[string]string{"XDG_CURRENT_DESKTOP": "XFCE"}, root)
+	shadows := e.ShadowRegistries()
+	if len(shadows) != 1 {
+		t.Fatalf("ShadowRegistries = %+v, want the one xfce file", shadows)
+	}
+	if want := e.ResolvePath(filepath.Join(e.ConfigHome, ShadowName(shadows[0].Desktop))); shadows[0].Path != want {
+		t.Errorf("shadow path %q, want %q", shadows[0].Path, want)
+	}
+}
+
+// TestWinningShadowIsTheSingleRule is item 3: "does a shadow beat what we are
+// about to write, and which file" is decided once, by WinningShadow, and
+// EffectiveWriteTargets is the same decision — not a re-derivation.
+func TestWinningShadowIsTheSingleRule(t *testing.T) {
+	root := t.TempDir()
+	const home = "/home/u"
+	mustFile(t, filepath.Join(root, home, ".config", "mimeapps.list"), "")
+	mustFile(t, filepath.Join(root, home, ".config", "xfce-mimeapps.list"), "")
+	mustFile(t, filepath.Join(root, home, ".config", "gnome-mimeapps.list"), "")
+
+	e := fixtureEnv(t, map[string]string{"XDG_CURRENT_DESKTOP": "XFCE"}, root)
+	s, ok := e.WinningShadow()
+	if !ok || s.Desktop != "xfce" || !s.Wins {
+		t.Fatalf("WinningShadow = %+v, %v; want the xfce file", s, ok)
+	}
+	// The write targets are the same answer: our registry, then exactly this
+	// shadow — the dormant gnome file stays out.
+	failList(t, "EffectiveWriteTargets follows WinningShadow", e.EffectiveWriteTargets(),
+		[]string{e.RegistryWriteTarget(), s.Path})
+
+	// Dormant only (F22): files exist, no session desktop ⇒ no winner.
+	if _, ok := fixtureEnv(t, map[string]string{}, root).WinningShadow(); ok {
+		t.Error("a dormant shadow must not win")
+	}
+	// A session desktop naming a file that is not on disk: only EXISTING
+	// files can win.
+	root2 := t.TempDir()
+	mustFile(t, filepath.Join(root2, home, ".config", "mimeapps.list"), "")
+	if _, ok := fixtureEnv(t, map[string]string{"XDG_CURRENT_DESKTOP": "GNOME"}, root2).WinningShadow(); ok {
+		t.Error("a missing shadow file must not win")
+	}
+	// No $ConfigHome at all: no winner, no panic.
+	if _, ok := FromEnvLookup(lookup(map[string]string{}), "", nil).WinningShadow(); ok {
+		t.Error("an env without ConfigHome must have no winning shadow")
+	}
+}
+
+// TestIconThemeNewestGTKWins: gtkIconThemeName walks the ONE subdir list
+// (gtkSettingsSubdirs, newest toolkit first) and parses through
+// settingValues — a gtk-4.0 answer beats a stale gtk-3.0 one, and the hint
+// still falls back when the modern file is silent.
+func TestIconThemeNewestGTKWins(t *testing.T) {
+	root := t.TempDir()
+	cfg := filepath.Join(root, "/home/u/.config")
+	mustFile(t, filepath.Join(cfg, "gtk-3.0", "settings.ini"), "[Settings]\ngtk-icon-theme-name=breeze-dark\n")
+	mustFile(t, filepath.Join(cfg, "gtk-4.0", "settings.ini"), "[Settings]\ngtk-icon-theme-name=Adwaita\n")
+
+	e := fixtureEnv(t, map[string]string{}, root)
+	if got := e.gtkIconThemeName(); got != "Adwaita" {
+		t.Errorf("gtk-4.0 did not outvote gtk-3.0: %q", got)
+	}
+	// The hint reaches IconDirs: the theme slot carries the gtk-4.0 answer.
+	var themed bool
+	for _, p := range e.IconDirs() {
+		if strings.HasSuffix(p, "/icons/Adwaita") {
+			themed = true
+		}
+		if strings.HasSuffix(p, "/icons/breeze-dark") {
+			t.Errorf("the stale gtk-3.0 theme leaked into IconDirs: %q", p)
+		}
+	}
+	if !themed {
+		t.Error("the gtk-4.0 theme never reached the IconDirs list")
+	}
+
+	// Fallback unchanged: with no gtk-4.0 file, gtk-3.0 answers.
+	if err := os.Remove(filepath.Join(cfg, "gtk-4.0", "settings.ini")); err != nil {
+		t.Fatal(err)
+	}
+	if got := fixtureEnv(t, map[string]string{}, root).gtkIconThemeName(); got != "breeze-dark" {
+		t.Errorf("gtk-3.0 fallback broke: %q", got)
+	}
 }

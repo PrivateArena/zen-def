@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,14 @@ func fixtureEnv(t *testing.T) xdg.Env {
 	if _, err := os.Stat(filepath.Join(root, "usr", "share", "applications")); err != nil {
 		t.Fatalf("testdata/apps fixture missing: %v", err)
 	}
+	return pinnedEnv(t, root)
+}
+
+// pinnedEnv is the same pinned environment (HOME, the XDG dirs, the locale,
+// PATH) over ANY root, so a test can lay out its own applications dir in a
+// temp tree instead of the checked-in one.
+func pinnedEnv(t *testing.T, root string) xdg.Env {
+	t.Helper()
 	t.Setenv("HOME", "/home/user") // logical; ResolvePath puts it under the root
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
@@ -350,6 +359,99 @@ func TestParseAllSystemEntriesNoPanic(t *testing.T) {
 	}
 	t.Logf("system census: files=%d parsed=%d | no MimeType=%d | NoDisplay=%d Hidden=%d | Exec: absolute-missing=%d not-in-PATH=%d not-executable=%d no-key=%d quoted=%d",
 		rep.Files, rep.Parsed, noMime, noDisplay, hidden, deadAbs, deadRel, notX, noKey, quoted)
+}
+
+// A2 — one long line used to be fatal. The parser read the file with a
+// 1 MiB bufio.Scanner buffer, so a longer line made sc.Err() non-nil,
+// readEntry returned an error, and the catalog recorded a SkippedEntry: the
+// application vanished from every list because of a legal, if silly, line.
+// It must instead parse, keep its other keys and NAME the line in Problems.
+func TestALongLineDoesNotDeleteTheApplication(t *testing.T) {
+	const long = 1536 * 1024 // 1.5 MB: over the buffer the old reader died on
+	root := t.TempDir()
+	e := pinnedEnv(t, root)
+	mkdir(t, root, "usr/bin", "usr/share/applications", "home/user/.local/share/applications")
+	body := "[Desktop Entry]\nType=Application\nName=Long\nExec=/usr/bin/miniapp %u\nKeywords=" +
+		strings.Repeat("a", long) + ";\nComment=after the long line\n"
+	writeFile(t, root, "home/user/.local/share/applications/longline.desktop", body, 0o644)
+
+	apps, rep := Catalog(e)
+	if len(rep.Skipped) != 0 {
+		t.Fatalf("a 1.5 MB line skipped the entry: %+v", rep.Skipped)
+	}
+	if rep.Files != 1 || rep.Parsed != 1 {
+		t.Fatalf("Files = %d, Parsed = %d, want 1/1 (skipped %+v)", rep.Files, rep.Parsed, rep.Skipped)
+	}
+	a := appByID(t, apps, "longline.desktop")
+	if a.Name != "Long" {
+		t.Errorf("Name = %q, want Long (the keys before the long line)", a.Name)
+	}
+	if a.Exec != "/usr/bin/miniapp %u" {
+		t.Errorf("Exec = %q, want the key as the file wrote it", a.Exec)
+	}
+	if a.Comment != "after the long line" {
+		t.Errorf("Comment = %q: the keys AFTER the long line were not read", a.Comment)
+	}
+	if !problemNamingLine(a.Problems, 5) {
+		t.Errorf("no Problem names the long line 5: %v", a.Problems)
+	}
+	// The parse↔render promise: the absurd value is kept, not dropped.
+	en := a.Entry()
+	if len(en.Keys["Keywords"]) < long {
+		t.Errorf("Keywords = %d bytes, want the whole value kept", len(en.Keys["Keywords"]))
+	}
+	b, err := RenderEntry(en)
+	if err != nil {
+		t.Fatalf("RenderEntry: %v", err)
+	}
+	if back := reparse(t, e, t.TempDir(), "longline.desktop", b); len(back.Keys["Keywords"]) < long {
+		t.Errorf("the long Keywords= value did not survive the render: %d bytes back", len(back.Keys["Keywords"]))
+	}
+}
+
+// TestALargeMimeTypeListStillDeclaresItsTypes is A2's real-world shape: one
+// handler declaring hundreds of types on ONE MimeType= line. The line is long
+// enough to have killed the old reader, and every type on it must still reach
+// the entry — that is the whole point of reading it.
+func TestALargeMimeTypeListStillDeclaresItsTypes(t *testing.T) {
+	root := t.TempDir()
+	e := pinnedEnv(t, root)
+	mkdir(t, root, "usr/bin", "usr/share/applications", "home/user/.local/share/applications")
+	var b strings.Builder
+	b.WriteString("[Desktop Entry]\nType=Application\nName=Wide\nExec=/usr/bin/miniapp %u\nMimeType=text/html;")
+	for i := 0; b.Len() < 1536*1024; i++ {
+		fmt.Fprintf(&b, "application/x-type%06d;", i)
+	}
+	b.WriteString("image/png;\n")
+	writeFile(t, root, "home/user/.local/share/applications/wide.desktop", b.String(), 0o644)
+
+	apps, rep := Catalog(e)
+	if len(rep.Skipped) != 0 {
+		t.Fatalf("a 1.5 MB MimeType= line skipped the entry: %+v", rep.Skipped)
+	}
+	a := appByID(t, apps, "wide.desktop")
+	if len(a.Mimes) < 1000 {
+		t.Fatalf("the entry declares %d types, want the whole oversized list", len(a.Mimes))
+	}
+	for _, want := range []mime.Type{"text/html", "image/png"} {
+		if !a.Claims(want) {
+			t.Errorf("the entry does not claim %s: the MimeType= list was not parsed", want)
+		}
+	}
+	if !problemNamingLine(a.Problems, 5) {
+		t.Errorf("no Problem names the long line 5: %v", a.Problems)
+	}
+}
+
+// problemNamingLine reports whether one Problem names the given line number.
+func problemNamingLine(problems []string, no int) bool {
+	want := fmt.Sprintf("line %d:", no)
+	for _, p := range problems {
+		if strings.Contains(p, want) {
+			return true
+		}
+	}
+	return false
 }
 
 func mkdir(t *testing.T, root string, rel ...string) {

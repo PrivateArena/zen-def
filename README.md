@@ -222,8 +222,9 @@ tree never picks up, or writes, your real settings.
 ### What zen-def deliberately does not do
 
 * **No subprocesses.** Nothing in the program runs `gio`, `xdg-mime`, `zenity`
-  or a file manager; `os/exec` appears only in `_test.go` and the Makefile
-  greps for it (`make gates`). The path chooser is its own directory browser.
+  or a file manager; `os/exec` appears only in `_test.go`, and `./check-gates.sh`
+  enforces it alias-aware, not by literal grep (`make gates`). The path chooser
+  is its own directory browser.
 * **No system-directory writes.** Everything lands in `$XDG_CONFIG_HOME` and
   `$XDG_DATA_HOME`. Editing a system entry writes a *copy* into your own
   applications directory, which is the standard override, and says so.
@@ -250,7 +251,10 @@ tree never picks up, or writes, your real settings.
 ```
 make all            # gates + vet + tests
 make bin            # bin/zen-def
-make gates          # the two rules: no subprocesses, one file writer
+make gates          # the two rules: no subprocesses, one file writer (./check-gates.sh)
+make gate-selftest  # checks the checker: aliased imports, syscall traps, comment false positives
+make fmt            # go fmt ./...
+make short          # tests that need no system MIME database or oracle tools
 make interop        # the oracle-backed tests (skips missing tools)
 go test -race ./internal/... -count=1
 ```

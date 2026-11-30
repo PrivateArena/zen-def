@@ -456,15 +456,15 @@ func (p *Plan) addWrite(path string, before, after *Doc) {
 // set and unset share the plumbing; the shadow gets its own Ops, because its old
 // value is not the value in our file.
 func (p *Plan) addShadowWrite(e xdg.Env, d *Doc, keys []string, mutate func(*Doc)) error {
-	sh := winningShadow(e)
-	if sh == "" {
+	sh, ok := e.WinningShadow()
+	if !ok {
 		return fmt.Errorf("mimeapps: asked to also write a desktop-specific registry, but no %s shadows mimeapps.list right now (F22)",
-			"*-mimeapps.list")
+			xdg.ShadowGlob())
 	}
-	if sh == d.Path {
+	if sh.Path == d.Path {
 		return nil // the caller is already editing the shadow itself
 	}
-	sd, err := Missing(sh, newFileMode)
+	sd, err := Missing(sh.Path, xdg.UserRegistryFileMode)
 	if err != nil {
 		return err
 	}
@@ -487,47 +487,34 @@ func (p *Plan) addShadowWrite(e xdg.Env, d *Doc, keys []string, mutate func(*Doc
 			if newDefaults == "" {
 				kind = OpDelete
 			}
-			p.Ops = append(p.Ops, Op{Path: sh, Group: SectionDefaults, Key: k, Old: before[i].def, New: newDefaults, Kind: kind})
+			p.Ops = append(p.Ops, Op{Path: sh.Path, Group: SectionDefaults, Key: k, Old: before[i].def, New: newDefaults, Kind: kind})
 		}
 		if before[i].add != newAdded {
 			kind := OpAddList
 			if newAdded == "" {
 				kind = OpDelete
 			}
-			p.Ops = append(p.Ops, Op{Path: sh, Group: SectionAdded, Key: k, Old: before[i].add, New: newAdded, Kind: kind})
+			p.Ops = append(p.Ops, Op{Path: sh.Path, Group: SectionAdded, Key: k, Old: before[i].add, New: newAdded, Kind: kind})
 		}
 	}
-	p.addWrite(sh, sd, clone)
+	p.addWrite(sh.Path, sd, clone)
 	return nil
 }
 
-// winningShadow is the desktop-specific registry that beats the user file for
-// BOTH consumers right now (F22). "" when there is none.
-func winningShadow(e xdg.Env) string {
-	for _, s := range e.ShadowRegistries() {
-		if s.Wins && s.Path != "" {
-			return s.Path
-		}
-	}
-	return ""
-}
-
 // warnShadow says out loud what F22 means for this change: unless we also write
-// the shadow, the consumer keeps answering with the shadow's value.
+// the shadow, the consumer keeps answering with the shadow's value. The
+// decision itself — does a shadow win, which file, what sentence — is owned
+// by xdg.Env.WinningShadow; this only turns its Why into a Warning.
 func (p *Plan) warnShadow(e xdg.Env, opts PlanOptions) {
 	if opts.AlsoWriteShadow {
 		return
 	}
-	for _, s := range e.ShadowRegistries() {
-		if !s.Wins || s.Path == "" {
-			continue
-		}
+	if s, ok := e.WinningShadow(); ok {
 		p.Warnings = append(p.Warnings, Warning{
 			Code:    WarnShadowed,
 			Msg:     s.Why,
 			Fixable: true,
 		})
-		break
 	}
 }
 

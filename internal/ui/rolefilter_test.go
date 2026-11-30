@@ -21,37 +21,33 @@ func TestRoleListsEveryTypeOfTheBundle(t *testing.T) {
 	// x-scheme-handler/term has no glob in the MIME database, and Images
 	// counted two and listed one, because the list was the SEARCH RESULT of
 	// the role's first type rather than the bundle.
-	cases := []struct {
-		role mime.Role
-		want []string
-	}{
-		{mime.RoleTerminal, []string{"x-scheme-handler/term"}},
-		{mime.RoleImages, []string{"image/png", "image/jpeg"}},
-		{mime.RoleVideo, []string{"video/x-matroska", "video/mp4"}},
-		{mime.RoleWebBrowser, []string{
-			"x-scheme-handler/http", "x-scheme-handler/https",
-			"text/html", "application/xhtml+xml", "text/xml",
-		}},
-	}
-	for _, c := range cases {
+	//
+	// The expected bundle is DERIVED from the role table, not restated: the
+	// point of the strip is that a bundle lives in one row of data, and a
+	// test that copies the types would fight every legitimate table edit
+	// (the audit flagged the hardcoded lists for exactly that).
+	for _, role := range []mime.Role{
+		mime.RoleTerminal, mime.RoleImages, mime.RoleVideo, mime.RoleWebBrowser,
+	} {
 		m.ClearRole() // start from an inactive strip, as a fresh click does
-		m.ChooseRole(c.role)
+		m.ChooseRole(role)
+		want := toStrings(m.canonicalBundle(m.roleTable().Types(role)))
 		got := rowTypes(m.Rows())
-		if strings.Join(got, ",") != strings.Join(c.want, ",") {
-			t.Errorf("%s lists %v, want the bundle in write order %v", c.role, got, c.want)
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%s lists %v, want the bundle in write order %v", role, got, want)
 		}
 		// The status line must count what the list shows.
-		if !strings.Contains(m.RoleSentence(), strings.Join(c.want, ", ")) {
+		if !strings.Contains(m.RoleSentence(), strings.Join(want, ", ")) {
 			t.Errorf("role sentence %q does not name the listed bundle", m.RoleSentence())
 		}
 		if m.detail == nil {
-			t.Fatalf("%s leaves the detail pane empty (the reported bug)", c.role)
+			t.Fatalf("%s leaves the detail pane empty (the reported bug)", role)
 		}
-		if m.detail.Type != mime.Type(c.want[0]) {
-			t.Errorf("%s selects %s, want the first type of the bundle", c.role, m.detail.Type)
+		if m.detail.Type != mime.Type(want[0]) {
+			t.Errorf("%s selects %s, want the first type of the bundle", role, m.detail.Type)
 		}
-		if want := "Set for all " + itoa(len(c.want)) + " types…"; m.AssignLabel() != want {
-			t.Errorf("AssignLabel = %q, want %q", m.AssignLabel(), want)
+		if lbl := "Set for all " + itoa(len(want)) + " types…"; m.AssignLabel() != lbl {
+			t.Errorf("AssignLabel = %q, want %q", m.AssignLabel(), lbl)
 		}
 	}
 }
@@ -122,8 +118,8 @@ func TestSearchNarrowsTheRoleBundle(t *testing.T) {
 			seen[mime.Type(o.Key)] = true
 		}
 	}
-	for _, typ := range []string{"x-scheme-handler/http", "text/html", "text/xml"} {
-		if !seen[mime.Type(typ)] {
+	for _, typ := range m.canonicalBundle(m.roleTable().Types(mime.RoleWebBrowser)) {
+		if !seen[typ] {
 			t.Errorf("the plan dropped %s, which the strip promised to write (ops: %v)", typ, seen)
 		}
 	}
@@ -142,5 +138,50 @@ func TestRoleKeepsTheWriteOrderDespiteACustomisedType(t *testing.T) {
 	}
 	if r := findRow(m.Rows(), "text/html"); r == nil || !r.Customised {
 		t.Errorf("text/html is not marked customised: %+v", r)
+	}
+}
+
+// A3: the bundle names the modern spelling, but a row the user clicked
+// resolves through the aliases file (the fixture's aliases file carries the
+// real shared-mime-info lines text/xml -> application/xml and video/x-matroska
+// -> video/matroska). Matching, counting and writing must all ask with the
+// name THIS machine treats as canonical, or the strip hints at nothing while
+// the list shows the row.
+func TestCanonicalTypesFindTheirRole(t *testing.T) {
+	f := newFixture(t)
+	m := f.model(t)
+	for _, c := range []struct {
+		in   mime.Type
+		want mime.Role
+	}{
+		{"application/xml", mime.RoleWebBrowser}, // the canonical row, as globs2 names it
+		{"text/xml", mime.RoleWebBrowser},        // the old spelling still means the row
+		{"video/matroska", mime.RoleVideo},
+		{"video/x-matroska", mime.RoleVideo},
+	} {
+		if r, ok := m.roleFor(c.in); !ok || r != c.want {
+			t.Errorf("roleFor(%s) = %q/%v, want %s", c.in, r, ok, c.want)
+		}
+	}
+	// The role hint lands on the candidates of the canonical row, which is
+	// what the user of a real .xml or .mkv file actually sees.
+	var hinted bool
+	for _, c := range m.candidates("application/xml") {
+		if c.ID == "firefox.desktop" {
+			hinted = c.RoleHint
+		}
+	}
+	if !hinted {
+		t.Error("firefox.desktop carries no role hint on the application/xml row")
+	}
+	// The bundle the strip writes and counts is spelled the way the machine
+	// spells it, in declaration order.
+	m.ChooseRole(mime.RoleVideo)
+	if got := m.roleTypes(); len(got) != 2 || got[0] != "video/matroska" || got[1] != "video/mp4" {
+		t.Errorf("roleTypes = %v, want [video/matroska video/mp4]", got)
+	}
+	// Two spellings of one type yield ONE key.
+	if got := m.canonicalBundle([]mime.Type{"text/xml", "application/xml", "image/png"}); len(got) != 2 || got[0] != "application/xml" || got[1] != "image/png" {
+		t.Errorf("canonicalBundle = %v, want [application/xml image/png]", got)
 	}
 }

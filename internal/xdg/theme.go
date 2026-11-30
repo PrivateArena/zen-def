@@ -21,9 +21,16 @@ const (
 	ColourLight = "light"
 )
 
-// gtkSettingsSubdirs is the read order of the GTK settings files, newest UI
-// toolkit first — the same order gtkIconThemeName uses.
-var gtkSettingsSubdirs = []string{"gtk-3.0", "gtk-4.0", "gtk-2.0"}
+// gtkSettingsSubdirs is the read order of the GTK settings files, NEWEST UI
+// toolkit first: a GTK4-era desktop writes gtk-4.0/settings.ini, and a stale
+// gtk-3.0 settings.ini must not outvote the modern file. This is the ONE
+// list: colour detection (gtkColourScheme) and the icon-theme hint
+// (gtkIconThemeName) both walk it, in this order, first file that speaks wins.
+var gtkSettingsSubdirs = []string{"gtk-4.0", "gtk-3.0", "gtk-2.0"}
+
+// gtkIconThemeKeys is the key the icon-theme hint is read under; it lives
+// with gtkSettingsSubdirs because gtkIconThemeName is the only reader.
+var gtkIconThemeKeys = []string{"gtk-icon-theme-name"}
 
 // The keys that answer the question, in the order they are trusted. A key with
 // a group prefix matches only in that group; a bare key matches in any group.
@@ -215,9 +222,23 @@ func classify(name string) string {
 	return ""
 }
 
-// darkLuminance is the same threshold the letter badges use (icons.go,
-// onColor): one number for "would black text read on this?".
-const darkLuminance = 150
+// DarkLuminance is the brightness line between a dark and a light colour: a
+// colour whose Rec. 601 luma (Luminance) is at or below it gets white text /
+// "dark" treatment. 150, not 128: the midpoint misjudges the saturated
+// mid-greys and mid-blues desktop themes actually ship, and both the KDE
+// colour table and the UI's letter badges ask THIS question, so one number
+// owns the answer.
+const DarkLuminance = 150
+
+// Luminance is the Rec. 601 luma of a colour — the weighted sum every
+// "is this dark?" question in zen-def is answered with.
+func Luminance(r, g, b uint8) float64 {
+	return 0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)
+}
+
+// IsDarkRGB says "would white text read better on this colour?" — the one
+// rule behind classifyRGB and the letter badges (ui.icons onColor).
+func IsDarkRGB(r, g, b uint8) bool { return Luminance(r, g, b) <= DarkLuminance }
 
 // classifyRGB reads a kdeglobals colour — "35,38,41", and the older
 // "35, 38, 41:252,252,252" pattern whose first triple is the background — and
@@ -230,18 +251,18 @@ func classifyRGB(v string) (string, bool) {
 	if len(parts) < 3 {
 		return "", false
 	}
-	var lum float64
+	var c [3]int
 	for i, p := range parts[:3] {
 		n, err := strconv.Atoi(strings.TrimSpace(p))
 		if err != nil || n < 0 || n > 255 {
 			return "", false
 		}
-		lum += []float64{0.299, 0.587, 0.114}[i] * float64(n)
+		c[i] = n
 	}
-	if lum > darkLuminance {
-		return ColourLight, true
+	if IsDarkRGB(uint8(c[0]), uint8(c[1]), uint8(c[2])) {
+		return ColourDark, true
 	}
-	return ColourDark, true
+	return ColourLight, true
 }
 
 // isTrue reads the three spellings a settings file uses for yes.

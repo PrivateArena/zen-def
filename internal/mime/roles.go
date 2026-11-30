@@ -7,7 +7,7 @@ import (
 
 // Role is one "common task": a fixed bundle of types so one click does the
 // whole job ("make this the web browser" sets the two scheme handlers,
-// text/html, application/xhtml+xml and text/xml at once).
+// text/html, application/xhtml+xml and application/xml at once).
 //
 // A Role is a STRING id, not an iota, because the same id is what the settings
 // file writes, what the strip prints, and what the inverse table answers with.
@@ -58,7 +58,7 @@ type RoleDef struct {
 	// table's order, so a specific name has to come before a general one.
 	Guess []string
 	// URLs says the entry receives a URI rather than file paths even for a
-	// type that is not itself an x-scheme-handler (text/html, text/xml,
+	// type that is not itself an x-scheme-handler (text/html, application/xml,
 	// text/rfc822-headers): the reason the wizard demands %u (§5.3).
 	URLs bool
 	// Xfce names the Xfce helpers.rc category this role answers (F11 knows
@@ -92,7 +92,11 @@ func DefaultRoles() []RoleDef {
 			Role: RoleWebBrowser, Label: "Web browser",
 			Types: []Type{
 				SchemePrefix + "http", SchemePrefix + "https",
-				"text/html", "application/xhtml+xml", "text/xml",
+				// application/xml, not text/xml: the modern canonical name
+				// (shared-mime-info aliases line 308). mime.DB.Canonical adapts
+				// the key to the running system's aliases, so a box where the
+				// old spelling is still canonical gets the right key too.
+				"text/html", "application/xhtml+xml", "application/xml",
 			},
 			Category: "WebBrowser", Categories: []string{"Network", "WebBrowser"},
 			Guess: []string{"firefox", "chrome", "chromium", "brave", "edge", "opera", "vivaldi", "browser"},
@@ -140,7 +144,10 @@ func DefaultRoles() []RoleDef {
 		},
 		{
 			Role: RoleVideo, Label: "Video",
-			Types:    []Type{"video/x-matroska", "video/mp4"},
+			// video/matroska, not video/x-matroska: the modern canonical name
+			// (aliases line 328); mime.DB.Canonical adapts the key to the
+			// running system's aliases, x- spelling included.
+			Types:    []Type{"video/matroska", "video/mp4"},
 			Category: "AudioVideo", Categories: []string{"AudioVideo"},
 			Guess: []string{"vlc", "mpv", "mplayer", "totem", "celluloid", "kdenlive"},
 		},

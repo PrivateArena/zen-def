@@ -7,6 +7,7 @@ package xdg
 // the process one.
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 )
@@ -88,16 +89,39 @@ func TestColourSchemeFromTheGTKSettings(t *testing.T) {
 	}
 }
 
+// TestColourSchemeNewestGTKWins documents the decision gtkSettingsSubdirs
+// owns: the GTK settings files are read NEWEST TOOLKIT FIRST, and the first
+// file that speaks answers — a GTK4-era desktop writes gtk-4.0/settings.ini,
+// and a stale gtk-3.0 settings.ini must not outvote it. (The old order put
+// gtk-3.0 first while this test's name claimed the newest won; the two
+// disagreeing cases below are what the name always meant.)
 func TestColourSchemeNewestGTKWins(t *testing.T) {
-	root := t.TempDir()
-	cfg := filepath.Join(root, "/home/u/.config")
-	mustFile(t, filepath.Join(cfg, "gtk-3.0", "settings.ini"), "[Settings]\ngtk-theme-name=Adwaita-dark\n")
-	mustFile(t, filepath.Join(cfg, "gtk-4.0", "settings.ini"), "[Settings]\ngtk-application-prefer-dark-theme=true\n")
-	// gtk-3.0 is read first and answers dark, so the answer is dark: the order
-	// is the toolkit order, not a merge of opinions.
-	if got := fixtureEnv(t, map[string]string{}, root).ColourScheme(); got != ColourDark {
-		t.Fatalf("ColourScheme() = %q, want %q", got, ColourDark)
-	}
+	t.Run("gtk-4.0 light outvotes a stale gtk-3.0 dark", func(t *testing.T) {
+		root := t.TempDir()
+		cfg := filepath.Join(root, "/home/u/.config")
+		mustFile(t, filepath.Join(cfg, "gtk-3.0", "settings.ini"), "[Settings]\ngtk-application-prefer-dark-theme=true\n")
+		mustFile(t, filepath.Join(cfg, "gtk-4.0", "settings.ini"), "[Settings]\ngtk-theme-name=Adwaita-light\n")
+		if got := fixtureEnv(t, map[string]string{}, root).ColourScheme(); got != ColourLight {
+			t.Fatalf("ColourScheme() = %q, want %q: the gtk-4.0 file must answer", got, ColourLight)
+		}
+	})
+	t.Run("gtk-4.0 dark wins over a gtk-3.0 theme that says neither", func(t *testing.T) {
+		root := t.TempDir()
+		cfg := filepath.Join(root, "/home/u/.config")
+		mustFile(t, filepath.Join(cfg, "gtk-3.0", "settings.ini"), "[Settings]\ngtk-theme-name=Adwaita\n")
+		mustFile(t, filepath.Join(cfg, "gtk-4.0", "settings.ini"), "[Settings]\ngtk-application-prefer-dark-theme=true\n")
+		if got := fixtureEnv(t, map[string]string{}, root).ColourScheme(); got != ColourDark {
+			t.Fatalf("ColourScheme() = %q, want %q", got, ColourDark)
+		}
+	})
+	t.Run("gtk-3.0 still answers when gtk-4.0 has no file", func(t *testing.T) {
+		root := t.TempDir()
+		cfg := filepath.Join(root, "/home/u/.config")
+		mustFile(t, filepath.Join(cfg, "gtk-3.0", "settings.ini"), "[Settings]\ngtk-theme-name=Adwaita-dark\n")
+		if got := fixtureEnv(t, map[string]string{}, root).ColourScheme(); got != ColourDark {
+			t.Fatalf("ColourScheme() = %q, want %q (fallback order intact)", got, ColourDark)
+		}
+	})
 }
 
 func TestColourSchemeFromXfce(t *testing.T) {
@@ -133,5 +157,39 @@ func TestColourSchemeFallsBackToTheEnvironment(t *testing.T) {
 		"[Colors:Window]\nBackgroundNormal=239,240,241\n")
 	if got := fixtureEnv(t, map[string]string{"GTK_THEME": "Adwaita:dark"}, root).ColourScheme(); got != ColourLight {
 		t.Errorf("kdeglobals lost to $GTK_THEME: %q", got)
+	}
+}
+
+// TestIsDarkRGBisTheOneRule pins item 6: the dark/light line is ONE threshold
+// (DarkLuminance) and ONE weighted sum (Luminance), and classifyRGB answers
+// through them. The cases sit deliberately close to the boundary and to
+// weight-sensitive colours so a re-forked 150 or a re-typed {0.299,0.587,
+// 0.114} cannot hide. ui.onColor has the same check from its side.
+func TestIsDarkRGBisTheOneRule(t *testing.T) {
+	cases := []struct {
+		r, g, b uint8
+		dark    bool
+	}{
+		{0, 0, 0, true},
+		{255, 255, 255, false},
+		{150, 150, 150, true},  // luma exactly at the line: still dark
+		{151, 151, 151, false}, // one above: light
+		{0, 252, 60, false},    // luma 154.7: only the Rec.601 weights say light
+		{0, 255, 0, true},      // pure green sits just under the line (149.7)
+		{35, 38, 41, true},     // Breeze Dark's window background
+		{239, 240, 241, false}, // Breeze Light's window background
+	}
+	for _, c := range cases {
+		if got := IsDarkRGB(c.r, c.g, c.b); got != c.dark {
+			t.Errorf("IsDarkRGB(%d,%d,%d) = %v, want %v", c.r, c.g, c.b, got, c.dark)
+		}
+		want := ColourLight
+		if c.dark {
+			want = ColourDark
+		}
+		if got, ok := classifyRGB(fmt.Sprintf("%d,%d,%d", c.r, c.g, c.b)); !ok || got != want {
+			t.Errorf("classifyRGB diverged from IsDarkRGB on (%d,%d,%d): %q %v, want %q",
+				c.r, c.g, c.b, got, ok, want)
+		}
 	}
 }

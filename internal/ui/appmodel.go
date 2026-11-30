@@ -457,7 +457,7 @@ func (m *Model) rolesList() []RoleEntry {
 	rows := m.roleTable().Rows()
 	out := make([]RoleEntry, 0, len(rows))
 	for _, d := range rows {
-		e := RoleEntry{Role: d.Role, Label: d.Label, Types: d.Types, Active: m.roleIs(d.Role)}
+		e := RoleEntry{Role: d.Role, Label: d.Label, Types: m.canonicalBundle(d.Types), Active: m.roleIs(d.Role)}
 		e.Current, e.Partial = m.roleCoverage(d.Role)
 		out = append(out, e)
 	}
@@ -472,7 +472,9 @@ func (m *Model) Roles() []RoleEntry { return m.rolesList() }
 // "3 of 5 set" and "nothing set" want different badges.
 func (m *Model) roleCoverage(r mime.Role) (current string, partial bool) {
 	ones, set, total, agree := "", 0, 0, true
-	for _, t := range m.roleTable().Types(r) {
+	// The SAME canonical keys the plan will write, or the chip would report
+	// "nothing set" for a bundle whose default lives under the modern name.
+	for _, t := range m.canonicalBundle(m.roleTable().Types(r)) {
 		total++
 		val, ok := m.view.ExplicitDefault(t)
 		if !ok || len(val.IDs) != 1 {
@@ -534,20 +536,47 @@ func (m *Model) roleActive() bool { return m.role != "" }
 // roleIs reports whether the strip is on this very role.
 func (m *Model) roleIs(r mime.Role) bool { return m.roleActive() && m.role == r }
 
+// roleFor answers the strip's question with the spelling this machine uses:
+// the bundle names the modern name, but the row the user clicked resolved
+// through the aliases file, so both are canonicalised before the lookup
+// (mime.DB.Canonical).
+func (m *Model) roleFor(t mime.Type) (mime.Role, bool) {
+	return m.roleTable().RoleOf(m.db.Canonical(t))
+}
+
+// canonicalBundle is a role's declared types spelled the way this machine's
+// database spells them: alias names resolved, declaration order kept (the
+// first type is the one the detail pane selects), duplicates dropped so two
+// spellings of one type still yield ONE registry key.
+func (m *Model) canonicalBundle(ts []mime.Type) []mime.Type {
+	out := make([]mime.Type, 0, len(ts))
+	seen := map[mime.Type]bool{}
+	for _, t := range ts {
+		c := m.db.Canonical(t)
+		if seen[c] {
+			continue
+		}
+		seen[c] = true
+		out = append(out, c)
+	}
+	return out
+}
+
 // rolePartOf reports whether a type belongs to the active role.
 func (m *Model) rolePartOf(t mime.Type) bool {
-	r, ok := m.roleTable().RoleOf(t)
+	r, ok := m.roleFor(t)
 	return ok && r == m.role
 }
 
-// roleTypes is the active role's type list, filtered to types the strip can
-// actually write (a role's type is always a valid type, so this only drops
-// nothing today — it is the guard against a future table edit).
+// roleTypes is the active role's type list, canonicalised for this machine
+// (see canonicalBundle) and filtered to types the strip can actually write (a
+// role's type is always a valid type, so this only drops nothing today — it is
+// the guard against a future table edit).
 func (m *Model) roleTypes() []mime.Type {
 	if !m.roleActive() {
 		return nil
 	}
-	return m.roleTable().Types(m.role)
+	return m.canonicalBundle(m.roleTable().Types(m.role))
 }
 
 // AssignLabel is the assign button's caption: one line, or the whole role.
@@ -570,7 +599,9 @@ func (m *Model) RoleSentence() string { return m.roleSentence() }
 
 // rolePlan plans the whole bundle in ONE plan, which is the only correct shape:
 // every Write carries the whole file, so N separate plans would undo each other
-// (see mimeapps.PlanSetDefaults).
+// (see mimeapps.PlanSetDefaults). The D9 patch step belongs to BuildPlan, which
+// calls addPatchExec once for either path (calling it here too duplicated the
+// entry and cache writes).
 func (m *Model) rolePlan(d *mimeapps.Doc, id string) (*mimeapps.Plan, error) {
 	items := make([]mimeapps.Assignment, 0, 5)
 	seen := map[mime.Type]bool{}
@@ -581,14 +612,7 @@ func (m *Model) rolePlan(d *mimeapps.Doc, id string) (*mimeapps.Plan, error) {
 		seen[t] = true
 		items = append(items, mimeapps.Assignment{Type: t, ID: id})
 	}
-	p, err := mimeapps.PlanSetDefaults(m.env, d, items, m.options())
-	if err != nil {
-		return nil, err
-	}
-	if err := m.addPatchExec(p, id); err != nil {
-		return nil, err
-	}
-	return p, nil
+	return mimeapps.PlanSetDefaults(m.env, d, items, m.options())
 }
 
 // indexOfRow is the position of one type in a row list, -1 when absent.
@@ -633,20 +657,22 @@ func (m *Model) FieldCode() string {
 
 // warnFieldCode adds the plan's NO_FIELD_CODE warning (D9): making an app the
 // default for a URL type when its Exec has no %u/%U is the failure mode where
-// "the tool wrote the file and links still don't open".
+// "the tool wrote the file and links still don't open". The decision is
+// patchState's, so the sentence and the checkbox can never disagree (A1).
 func (m *Model) warnFieldCode(p *mimeapps.Plan, id string) {
 	a := m.byID[id]
-	if a == nil || p == nil || !m.WantsURLs() {
+	if a == nil || p == nil {
 		return
 	}
-	if a.HandlesURLs() {
+	label, needed, fixable := m.patchState(id)
+	if !needed {
 		return
 	}
-	if m.patchAvailable(id) {
+	if fixable {
 		p.AddWarn(mimeapps.Warning{
 			Code: mimeapps.WarnNoFieldCode,
 			Msg: fmt.Sprintf("%s has no %%u in Exec (%s), so it cannot receive the URL: the link will not open. Tick \"%s\" below to fix it.",
-				id, a.Exec, m.patchLabel(id)),
+				id, a.Exec, label),
 			Fixable: true,
 		})
 		return
@@ -659,16 +685,35 @@ func (m *Model) warnFieldCode(p *mimeapps.Plan, id string) {
 	})
 }
 
-// patchAvailable reports whether we could write a corrected copy: the entry
-// must parse and re-render (F35: an entry whose groups we cannot represent is
-// never silently rewritten).
-func (m *Model) patchAvailable(id string) bool {
+// patchState is the ONE answer to the D9 question for one application: the
+// checkbox's label, whether the entry needs the role's field code at all
+// (needed), and whether we could really write the fix (fixable).
+//
+// needed asks desktop.HasFieldCode — the token-exact test the catalog badges
+// use — of the entry we would actually copy, so "%u" glued into a path counts
+// as the literal text it is. fixable additionally demands that appending the
+// code CHANGES the Exec and that the result re-renders (F35: an entry whose
+// groups we cannot represent is never silently rewritten). A patch that would
+// put back the bytes it read is not a fix, so it is not offered, not warned
+// about as tickable, not planned and not written (A1).
+func (m *Model) patchState(id string) (label string, needed, fixable bool) {
+	label = m.patchLabel(id)
 	a := m.byID[id]
-	if a == nil {
-		return false
+	if a == nil || !m.WantsURLs() {
+		return label, false, false
 	}
-	_, err := m.patchedEntry(a)
-	return err == nil
+	en := m.sourceEntry(a)
+	if desktop.HasFieldCode(en.Exec, "%u", "%U") {
+		return label, false, false
+	}
+	patched, changed := m.withFieldCode(en)
+	if !changed {
+		return label, true, false
+	}
+	if _, err := desktop.RenderEntry(patched); err != nil {
+		return label, true, false
+	}
+	return label, true, true
 }
 
 // SetPatchExec is the D9 checkbox's state.
@@ -679,13 +724,14 @@ func (m *Model) SetPatchExec(on bool) {
 
 // patchExecWarning offers the fix next to the warning.
 func (m *Model) patchExecWarning(p *mimeapps.Plan, id string) {
-	if p == nil || !m.WantsURLs() || m.patchExec {
+	if p == nil || m.patchExec {
 		return
 	}
-	if m.patchAvailable(id) {
+	label, needed, fixable := m.patchState(id)
+	if needed && fixable {
 		p.AddWarn(mimeapps.Warning{
 			Code:    mimeapps.WarnNoFieldCode,
-			Msg:     "tick \"" + m.patchLabel(id) + "\" below to fix this",
+			Msg:     "tick \"" + label + "\" below to fix this",
 			Fixable: true,
 		})
 	}
@@ -697,10 +743,11 @@ func (m *Model) patchExecWarning(p *mimeapps.Plan, id string) {
 // it returns (review MED 5: the option used to exist only in the sentence).
 func (m *Model) PatchOffered() string {
 	id := m.pickedID()
-	if id == "" || !m.WantsURLs() || !m.patchAvailable(id) {
-		return ""
+	_, needed, fixable := m.patchState(id)
+	if needed && fixable {
+		return m.patchLabel(id)
 	}
-	return m.patchLabel(id)
+	return ""
 }
 
 // PatchExecOn exposes the checkbox state to the widgets.
@@ -712,14 +759,18 @@ func (m *Model) patchLabel(id string) string {
 }
 
 // addPatchExec appends the corrected entry (and the cache that must name it)
-// to the plan, when the checkbox is on and it is needed.
+// to the plan, when the checkbox is on, it is needed and it would really fix
+// something. A patch that changes nothing writes nothing: no Write, no Op (A1).
 func (m *Model) addPatchExec(p *mimeapps.Plan, id string) error {
 	a := m.byID[id]
-	if a == nil || !m.patchExec || !m.WantsURLs() || a.HandlesURLs() {
+	if a == nil || !m.patchExec {
 		return nil
 	}
-	en, err := m.patchedEntry(a)
-	if err != nil {
+	if _, needed, fixable := m.patchState(id); !needed || !fixable {
+		return nil
+	}
+	en, changed, err := m.patchedEntry(a)
+	if err != nil || !changed || en.Exec == a.Exec {
 		return err
 	}
 	b, err := desktop.RenderEntry(en)
@@ -759,18 +810,25 @@ func (m *Model) addPatchExec(p *mimeapps.Plan, id string) error {
 
 // patchedEntry is the local copy of an entry with the role's field code added
 // to Exec. The Keys map is what RenderEntry writes, so both carry the change.
-func (m *Model) patchedEntry(a *desktop.App) (desktop.Entry, error) {
-	en := m.sourceEntry(a)
-	code := m.FieldCode()
-	if strings.Contains(en.Exec, "%u") || strings.Contains(en.Exec, "%U") {
-		return en, nil
-	}
-	en.Exec = strings.TrimSpace(en.Exec) + " " + code
+// The bool says whether that addition changed the Exec at all: a caller that
+// gets false must write nothing and plan nothing (A1).
+func (m *Model) patchedEntry(a *desktop.App) (desktop.Entry, bool, error) {
+	en, changed := m.withFieldCode(m.sourceEntry(a))
+	return en, changed, nil
+}
+
+// withFieldCode is patchedEntry's edit alone: the entry with the role's field
+// code appended to Exec as a STANDALONE token, which is what the spec and
+// desktop.HasFieldCode count. Whether the Exec already carries one is asked
+// and answered by patchState; this only ever adds.
+func (m *Model) withFieldCode(en desktop.Entry) (desktop.Entry, bool) {
+	before := en.Exec
+	en.Exec = strings.TrimSpace(before) + " " + m.FieldCode()
 	if en.Keys == nil {
 		en.Keys = map[string]string{}
 	}
 	en.Keys["Exec"] = en.Exec
-	return en, nil
+	return en, en.Exec != before
 }
 
 // sourceEntry is the parsed entry behind an app: the raw bytes from the user

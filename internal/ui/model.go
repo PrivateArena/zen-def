@@ -860,7 +860,7 @@ func (m *Model) buildDetail(t mime.Type) *Detail {
 // labelled, and put last (F20, D15).
 func (m *Model) candidates(t mime.Type) []Candidate {
 	roles := m.roleTable()
-	role, hasRole := roles.RoleOf(t)
+	role, hasRole := m.roleFor(t)
 	out := make([]Candidate, 0, len(m.apps))
 	for _, a := range m.apps {
 		c := Candidate{

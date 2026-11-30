@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"zen-def/internal/mime"
+	"zen-def/internal/xdg"
 )
 
 // TestApplyPreservesModeAndSymlink is F3 plus F12: the live registry is 0644 and
@@ -35,7 +36,8 @@ func TestApplyPreservesModeAndSymlink(t *testing.T) {
 		t.Errorf("mode = %o, want the original 0640 (we never widen, F3)", fi.Mode().Perm())
 	}
 
-	// And the mode we ask for is the mode a NEW file gets: 0600, GLib's choice.
+	// And the mode a NEW file gets is the one xdg names (GLib's 0600 choice),
+	// not a number this test repeats from the production file.
 	fresh := filepath.Join(s.Home, "brand/new/mimeapps.list")
 	fd := mustWriteAndLoadMissing(t, fresh)
 	fp, err := PlanSetDefault(s.Env, fd, mime.Type("text/plain"), "kate.desktop", PlanOptions{})
@@ -47,13 +49,15 @@ func TestApplyPreservesModeAndSymlink(t *testing.T) {
 	}
 	if fi, err := os.Stat(fresh); err != nil {
 		t.Fatal(err)
-	} else if fi.Mode().Perm() != 0o600 {
-		t.Errorf("new file mode = %o, want 0600", fi.Mode().Perm())
+	} else if fi.Mode().Perm() != xdg.UserRegistryFileMode {
+		t.Errorf("new file mode = %o, want the named creation mode %o",
+			fi.Mode().Perm(), xdg.UserRegistryFileMode)
 	}
 	if di, err := os.Stat(filepath.Dir(fresh)); err != nil {
 		t.Fatal(err)
-	} else if di.Mode().Perm() != 0o700 {
-		t.Errorf("created directory mode = %o, want 0700", di.Mode().Perm())
+	} else if di.Mode().Perm() != xdg.UserRegistryDirMode {
+		t.Errorf("created directory mode = %o, want the named creation mode %o",
+			di.Mode().Perm(), xdg.UserRegistryDirMode)
 	}
 }
 
@@ -355,8 +359,9 @@ func TestPatchKVHelpersRC(t *testing.T) {
 	if _, err := ApplyAll([]Write{w3}); err != nil {
 		t.Fatal(err)
 	}
-	if fi, _ := os.Stat(fresh); fi.Mode().Perm() != 0o600 {
-		t.Errorf("new helpers.rc mode = %o, want 0600", fi.Mode().Perm())
+	if fi, _ := os.Stat(fresh); fi.Mode().Perm() != xdg.UserRegistryFileMode {
+		t.Errorf("new helpers.rc mode = %o, want the named creation mode %o",
+			fi.Mode().Perm(), xdg.UserRegistryFileMode)
 	}
 
 	// Applying it, then trying to apply it again, must be refused: the second

@@ -300,6 +300,63 @@ func TestSaveRoundTripsIntoTheFileItCameFrom(t *testing.T) {
 	}
 }
 
+// A4 — the settings writer used to spell its modes as plain numbers AND to
+// ignore the mode of the file it replaced: a user who narrowed config.json to
+// 0600 got 0644 back on the next zoom keypress, while the registry writer kept
+// the mode it was replacing. The creation modes are xdg's to name now, and an
+// existing settings file keeps its own, the same rule.
+func TestSaveKeepsTheModeOfAnExistingSettingsFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	write(t, path, `{"zoom": 1.2}`)
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the fixture is not 0600: %v %v", fi, err)
+	}
+	_, _, where := LoadFrom(unrootedEnv(), t.TempDir(), dir)
+	if !where.Found || where.Path != path {
+		t.Fatalf("loaded from %s, want %s", where, path)
+	}
+	if err := Save(where, Default()); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if fi, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	} else if fi.Mode().Perm() != 0o600 {
+		t.Errorf("the user's mode did not survive the write: %o, want 0600", fi.Mode().Perm())
+	}
+}
+
+// TestSaveGivesAFreshSettingsFileTheNamedMode is the other half of A4: the
+// mode a NEW file gets is xdg.UserSettingsFileMode, and a directory the writer
+// has to create is never wider than xdg.UserSettingsDirMode.
+func TestSaveGivesAFreshSettingsFileTheNamedMode(t *testing.T) {
+	dir := t.TempDir()
+	loc := Location{Path: filepath.Join(dir, "config.json"), Layer: LayerUser}
+	if err := Save(loc, Default()); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if fi, err := os.Stat(loc.Path); err != nil {
+		t.Fatal(err)
+	} else if fi.Mode().Perm() != xdg.UserSettingsFileMode {
+		t.Errorf("new settings file mode = %o, want the named %o", fi.Mode().Perm(), xdg.UserSettingsFileMode)
+	}
+	sub := Location{Path: filepath.Join(dir, "sub", "config.json"), Layer: LayerUser}
+	if err := Save(sub, Default()); err != nil {
+		t.Fatalf("Save into a new directory: %v", err)
+	}
+	di, err := os.Stat(filepath.Dir(sub.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if extra := di.Mode().Perm() &^ xdg.UserSettingsDirMode; extra != 0 {
+		t.Errorf("created directory mode = %o, want no more than the named %o",
+			di.Mode().Perm(), xdg.UserSettingsDirMode)
+	}
+}
+
 func TestSaveWalksDownFromTheFirstCandidateUntilOneIsWritable(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "readonly", "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
