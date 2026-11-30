@@ -416,11 +416,11 @@ func TestNoTrailingNewlinePreserved(t *testing.T) {
 // TestSectionsAndKeys covers the introspection the UI needs.
 func TestSectionsAndKeys(t *testing.T) {
 	d := mustLoad(t, testdata(t, "golden-mimeapps-firefox.list"))
-	got := d.Groups()
+	got := d.groups()
 	if len(got) != 2 || got[0] != SectionAdded || got[1] != SectionDefaults {
 		t.Fatalf("groups = %q, want [Added Associations] then [Default Applications] (F3)", got)
 	}
-	secs := d.Sections()
+	secs := d.sections()
 	if len(secs) != 2 || secs[0].Line != 0 {
 		t.Fatalf("sections = %+v", secs)
 	}
@@ -433,8 +433,8 @@ func TestSectionsAndKeys(t *testing.T) {
 	if v, ok := d.Lookup(SectionAdded, "text/plain"); !ok || !v.Term || len(v.IDs) != 2 {
 		t.Errorf("added text/plain = %+v (F3: list values end with ';')", v)
 	}
-	if d.Lines() != 20 {
-		t.Errorf("lines = %d, want 20 (nothing may be dropped)", d.Lines())
+	if len(d.lines) != 20 {
+		t.Errorf("lines = %d, want 20 (nothing may be dropped)", len(d.lines))
 	}
 }
 
@@ -445,8 +445,8 @@ func TestMissingToleratesAbsentFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Missing: %v", err)
 	}
-	if d.Exists() {
-		t.Error("Exists() true for a file that is not there")
+	if d.exists() {
+		t.Error("exists() true for a file that is not there")
 	}
 	if len(d.Encode()) != 0 {
 		t.Errorf("empty document encoded %q", d.Encode())

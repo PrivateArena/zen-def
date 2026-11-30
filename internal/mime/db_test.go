@@ -129,6 +129,27 @@ func containsType(list []Type, want Type) bool {
 
 // --------------------------------------------------------------- universe ---
 
+// TestFixtureDatabaseSize is where the SIZE expectations live: the checked-in
+// fixture is byte-stable, so 41 types and 25 glob rules are facts the parser
+// may be graded against — unlike the host's /usr/share/mime, which is whatever
+// the distro felt like shipping (see TestLoadRealSystemDBPerformance, which
+// only requires a clean parse and logs the sizes it found).
+func TestFixtureDatabaseSize(t *testing.T) {
+	d, rep := loadDirs([]string{fixtureDir(t)}, Extra{})
+	if rep.Skipped != 0 {
+		t.Fatalf("the fixture must parse cleanly, skipped %d lines: %v", rep.Skipped, rep.BadLines)
+	}
+	if rep.Types != 41 {
+		t.Errorf("fixture universe = %d types, want 41 (a fixture edit must update this number)", rep.Types)
+	}
+	if rep.Globs != 25 {
+		t.Errorf("fixture glob rules = %d, want 25 (a fixture edit must update this number)", rep.Globs)
+	}
+	if n := len(d.All()); n != rep.Types {
+		t.Errorf("All() = %d rows, Report says %d types", n, rep.Types)
+	}
+}
+
 // TestUniverseIncludesSchemes is F9: shared-mime-info has never heard of
 // x-scheme-handler/* (grep -c x-scheme-handler /usr/share/mime/types is 0 on
 // this box, and the fixture copies that absence), so the universe has to add
@@ -1048,12 +1069,11 @@ func TestLoadRealSystemDBPerformance(t *testing.T) {
 	if budget := scale(10 * time.Millisecond); med > budget {
 		t.Errorf("median Load = %v, want < %v%s", med, budget, raceNote())
 	}
-	if rep.Types < 1000 {
-		t.Errorf("universe = %d types, the real database has ~1106 in `types` alone", rep.Types)
-	}
-	if rep.Globs < 1000 {
-		t.Errorf("glob rules = %d, want the ~1524 of the real globs2", rep.Globs)
-	}
+	// The SIZE of the host database is not a promise this test may keep: a
+	// slim container ships a few hundred types and the assertion would fail
+	// for the wrong reason. It is logged, and the real numbers are asserted
+	// against the checked-in fixture in TestFixtureDatabaseSize.
+	t.Logf("host database: %d types, %d glob rules (size is informational)", rep.Types, rep.Globs)
 
 	// Where the extra rows come from: globs may name types the types file does
 	// not list, and the built-in schemes are on top.

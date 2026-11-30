@@ -26,7 +26,7 @@ import (
 // return "" and the UI draws a letter badge.
 //
 // NewIconIndex starts the scan in a goroutine and returns immediately;
-// Get answers "" until the scan is done (Wait/Ready report progress). The
+// Get answers "" until the scan is done (Wait/scanReady report progress). The
 // finished scan is swapped in under a mutex, so readers never see a partial
 // map and -race stays clean.
 type IconIndex struct {
@@ -67,8 +67,9 @@ func (ix *IconIndex) Theme() string { return ix.theme }
 // Wait blocks until the initial scan has finished.
 func (ix *IconIndex) Wait() { <-ix.done }
 
-// Ready reports whether the initial scan has finished.
-func (ix *IconIndex) Ready() bool {
+// scanReady reports whether the initial scan has finished. Test-only accessor:
+// production asks Wait, and the field itself cannot be read without the lock.
+func (ix *IconIndex) scanReady() bool {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	return ix.ready

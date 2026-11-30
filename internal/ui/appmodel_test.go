@@ -506,8 +506,10 @@ func TestRoleStripPlansEveryTypeInOnePreview(t *testing.T) {
 			seen[mime.Type(o.Key)] = true
 		}
 	}
-	for _, typ := range []string{"x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml", "application/xml"} {
-		if !seen[mime.Type(typ)] {
+	// The bundle is asked of the table, not copied out of it: a row that gains
+	// a type must gain an op in this plan too.
+	for _, typ := range m.canonicalBundle(m.roleTable().Types(mime.RoleWebBrowser)) {
+		if !seen[typ] {
 			t.Errorf("the bundle missed %s (ops: %v)", typ, seen)
 		}
 	}

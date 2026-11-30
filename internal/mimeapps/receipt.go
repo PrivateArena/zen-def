@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"zen-def/internal/mime"
-	"zen-def/internal/xdg"
 )
 
 // Receipt is what actually happened, as distinct from what was intended — the
@@ -166,10 +165,4 @@ func (r Receipt) String() string {
 		}
 	}
 	return b.String()
-}
-
-// ShadowTargets lists the shadow files a plan may want to offer to also write
-// (D16). It is the xdg answer re-exposed here so the UI needs one import.
-func ShadowTargets(e xdg.Env) []xdg.Shadow {
-	return e.ShadowRegistries()
 }

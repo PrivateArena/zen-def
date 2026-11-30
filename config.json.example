@@ -1,0 +1,41 @@
+{
+  "zoom": 1.0,
+  "scroll_speed": 4,
+  "theme": "auto",
+  "add_added_associations": true,
+  "also_write_shadow": false,
+  "unset_dangling_on_remove": true,
+  "pin_customised_first": true,
+  "theme_when_undetected": "light",
+  "ui_density": "comfortable",
+  "window_size": [1100, 720],
+  "window_min_size": [760, 480],
+  "touch_target_dp": 28,
+  "theme_files": ["~/.config/mygtk/gtk-4.0/settings.ini"],
+  "icon_theme": "breeze",
+  "extra_schemes": ["magnet", "matrix"],
+  "theme_colors": {
+    "bg": "#101820",
+    "contrast_bg": "#1f2a37"
+  },
+  "roles": [
+    {
+      "id": "audio",
+      "label": "Music",
+      "types": ["audio/mpeg", "audio/flac", "audio/ogg"]
+    },
+    {
+      "id": "school",
+      "label": "School",
+      "types": ["application/epub+zip", "application/x-fictionbook+xml"],
+      "category": "Education",
+      "categories": ["Education", "Literacy"],
+      "urls": false,
+      "guess": ["moodle", "canvas"]
+    },
+    {
+      "id": "terminal",
+      "disabled": true
+    }
+  ]
+}

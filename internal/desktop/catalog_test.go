@@ -105,7 +105,7 @@ func TestUserEntryShadowsSystemByID(t *testing.T) {
 	if a.Name != "Firefox (Portable)" {
 		t.Errorf("Name = %q, want the user entry's name (no merge with the system one)", a.Name)
 	}
-	if !strings.Contains(a.Exec, "/media/jang/home/PortableApp/firefox/firefox") {
+	if !strings.Contains(a.Exec, "PortableApp/firefox/firefox") {
 		t.Errorf("Exec = %q, want the user entry's Exec wholesale", a.Exec)
 	}
 	if !strings.Contains(a.SourcePath, filepath.Join("home", "user", ".local", "share")) {

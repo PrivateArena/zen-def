@@ -30,7 +30,7 @@ func TestRenderEntry(t *testing.T) {
 		ID:   "firefox.desktop",
 		Name: "Firefox (Portable)",
 		// T1's binary; the plan's field-code rule (URL role ⇒ %u) applies.
-		Exec: "/media/jang/home/PortableApp/firefox/firefox %u",
+		Exec: "/opt/PortableApp/firefox/firefox %u",
 		Icon: filepath.Join(root, "testdata/icons/opt/portables/firefox/browser/chrome/icons/default/default128.png"),
 		Mimes: []mime.Type{
 			"text/html",
@@ -169,11 +169,11 @@ func TestIDValidation(t *testing.T) {
 	}
 	// SuggestID (plan §5.3: basename → "firefox.desktop").
 	cases := map[string]string{
-		"/media/jang/home/PortableApp/firefox/firefox": "firefox.desktop",
-		"/opt/My App/My_App.bin":                       "my-app.desktop",
-		"/usr/bin/kate":                                "kate.desktop",
-		"Firefox Browser":                              "firefox-browser.desktop",
-		"":                                             "application.desktop",
+		"/opt/PortableApp/firefox/firefox": "firefox.desktop",
+		"/opt/My App/My_App.bin":           "my-app.desktop",
+		"/usr/bin/kate":                    "kate.desktop",
+		"Firefox Browser":                  "firefox-browser.desktop",
+		"":                                 "application.desktop",
 	}
 	for in, want := range cases {
 		if got := SuggestID(in); got != want {
@@ -182,11 +182,11 @@ func TestIDValidation(t *testing.T) {
 	}
 	// Collisions (§5.3 example: taken ⇒ "firefox-portable.desktop").
 	taken := map[string]bool{"firefox.desktop": true}
-	if got := SuggestIDIn("/media/jang/home/PortableApp/firefox/firefox", taken); got != "firefox-portable.desktop" {
+	if got := SuggestIDIn("/opt/PortableApp/firefox/firefox", taken); got != "firefox-portable.desktop" {
 		t.Errorf("SuggestIDIn collision = %q, want firefox-portable.desktop", got)
 	}
 	taken["firefox-portable.desktop"] = true
-	if got := SuggestIDIn("/media/jang/home/PortableApp/firefox/firefox", taken); got != "firefox-2.desktop" {
+	if got := SuggestIDIn("/opt/PortableApp/firefox/firefox", taken); got != "firefox-2.desktop" {
 		t.Errorf("SuggestIDIn double collision = %q, want firefox-2.desktop", got)
 	}
 	if got := SuggestIDIn("/usr/bin/kate", nil); got != "kate.desktop" {
@@ -271,7 +271,7 @@ func TestRenderMIMECacheShape(t *testing.T) {
 	writeFixture(t, dir, "nd.desktop", entryWithMime("ND", "inode/blockdevice;")+"NoDisplay=true\n")
 	writeFixture(t, dir, "mimeinfo.cache", "stale garbage\n") // must be ignored as input
 
-	got, err := RenderMIMECache(xdg.LoadUnder(""), dir, nil)
+	got, err := renderMIMECache(xdg.LoadUnder(""), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,11 +284,11 @@ func TestRenderMIMECacheShape(t *testing.T) {
 	}
 	wantStr := strings.Join(wantLines, "\n") + "\n"
 	if string(got) != wantStr {
-		t.Errorf("RenderMIMECache =\n%s\nwant\n%s", got, wantStr)
+		t.Errorf("renderMIMECache =\n%s\nwant\n%s", got, wantStr)
 	}
 
 	// ids priority: the caller's order first (F19: cache order = implicit pick).
-	got, err = RenderMIMECache(xdg.LoadUnder(""), dir, []string{"zeta.desktop", "nd.desktop"})
+	got, err = renderMIMECache(xdg.LoadUnder(""), dir, []string{"zeta.desktop", "nd.desktop"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestRenderMIMECacheShape(t *testing.T) {
 
 	// Empty directory: header line alone (byte shape of the real tool).
 	empty := t.TempDir()
-	got, err = RenderMIMECache(xdg.LoadUnder(""), empty, nil)
+	got, err = renderMIMECache(xdg.LoadUnder(""), empty, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,12 +309,12 @@ func TestRenderMIMECacheShape(t *testing.T) {
 	// A rooted Env reads the fixture tree (ZENDEF_ROOT works, F32): the
 	// fixture system dir's own ids are found through the Env, not cwd.
 	e := fixtureEnvNoPath(t)
-	data, err := RenderMIMECache(e, filepath.Join(rootOf(e), "usr/share/applications"), []string{"firefox.desktop"})
+	data, err := renderMIMECache(e, filepath.Join(rootOf(e), "usr/share/applications"), []string{"firefox.desktop"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(data), "text/html=firefox.desktop;") {
-		t.Errorf("rooted RenderMIMECache:\n%s", data)
+		t.Errorf("rooted renderMIMECache:\n%s", data)
 	}
 }
 
@@ -336,7 +336,7 @@ func TestCacheStaleSeesHandWrittenEntryInvisibleToGlib(t *testing.T) {
 	}
 
 	// The exact cache the renderer would produce makes it fresh.
-	data, err := RenderMIMECache(xdg.LoadUnder(""), dir, nil)
+	data, err := renderMIMECache(xdg.LoadUnder(""), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +386,7 @@ func TestCacheStaleRealUserDir(t *testing.T) {
 
 func TestRenderXfceHelperBytes(t *testing.T) {
 	const (
-		bin  = "/media/jang/home/PortableApp/betterbird/betterbird"
+		bin  = "/opt/PortableApp/betterbird/betterbird"
 		want = "testdata/reference-xfce-helper.desktop"
 	)
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), want))

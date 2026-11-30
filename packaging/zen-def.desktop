@@ -11,4 +11,13 @@ Terminal=false
 NoDisplay=false
 Categories=Settings;X-XFCE-SettingsDialog;
 StartupNotify=false
-X-XFCE-SettingsDialog=false
+# true, not false: the category above puts this entry in Xfce's Settings dialog
+# and this key is what REMOVES it from that very dialog, so the old `false` hid
+# the one panel a default-applications editor belongs in.
+X-XFCE-SettingsDialog=true
+# TODO(packaging): there is no install/packaging target in the Makefile yet,
+# which is why Icon=zen-def resolves to nothing today. The step to add installs
+# three files: bin/zen-def to $(PREFIX)/bin, this file to
+# $(PREFIX)/share/applications/zen-def.desktop, and packaging/zen-def.svg to
+# $(PREFIX)/share/icons/hicolor/scalable/apps/zen-def.svg (then
+# `gtk-update-icon-cache`, or the theme index stays unaware of it).

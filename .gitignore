@@ -4,3 +4,16 @@
 # (that is why the target is never written in place — a running binary cannot
 # be rewritten: ETXTBSY). A failed build leaves the .new behind.
 /*.new
+
+# The app's own save target when it is run from the tree (`go run ./cmd/zen-def`
+# reads ./config.json first). Every demo run dirtied this tracked file; the
+# shipped example of every key is config.json.example, which IS tracked and IS
+# validated by internal/config's example test.
+/config.json
+
+# Built binaries: `make bin` and ./run.sh both write bin/zen-def. The repo's own
+# copy, not the developer's global ignore.
+/bin/
+
+# zen-run's scratch directory (the watcher's own state next to the tree).
+/.zenmcp/

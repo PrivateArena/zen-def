@@ -149,8 +149,8 @@ func parseDoc(path string, data []byte, mode fs.FileMode) *Doc {
 	return d
 }
 
-// Exists reports whether the file was there when the document was loaded.
-func (d *Doc) Exists() bool { return d.exist }
+// exists reports whether the file was there when the document was loaded.
+func (d *Doc) exists() bool { return d.exist }
 
 // Dirty reports whether the document was changed since it was loaded.
 func (d *Doc) Dirty() bool { return d.dirty }
@@ -180,9 +180,6 @@ func (d *Doc) Encode() []byte {
 	}
 	return []byte(b.String())
 }
-
-// Lines is the number of physical lines the document holds.
-func (d *Doc) Lines() int { return len(d.lines) }
 
 // parse fills the line table from the file bytes.
 func (d *Doc) parse(data []byte) {
@@ -369,9 +366,6 @@ func (d *Doc) Lookup(section, typ string) (Value, bool) {
 	return Value{IDs: ids, Raw: d.lines[i].val, Term: term}, true
 }
 
-// Has reports whether section/typ has a line.
-func (d *Doc) Has(section, typ string) bool { return d.find(section, typ) >= 0 }
-
 // Keys lists the keys of one section, as written, in file order.
 func (d *Doc) Keys(section string) []string {
 	var out []string
@@ -384,9 +378,9 @@ func (d *Doc) Keys(section string) []string {
 	return out
 }
 
-// Sections lists the sections of the document in file order. A name that
+// sections lists the sections of the document in file order. A name that
 // appears twice is listed once, with the keys of both occurrences.
-func (d *Doc) Sections() []Section {
+func (d *Doc) sections() []Section {
 	var out []Section
 	at := map[string]int{}
 	for i := range d.lines {
@@ -413,10 +407,10 @@ func (d *Doc) Sections() []Section {
 	return out
 }
 
-// Groups is the plan §5.4 spelling of the section names.
-func (d *Doc) Groups() []string {
+// groups is the plan §5.4 spelling of the section names.
+func (d *Doc) groups() []string {
 	var out []string
-	for _, s := range d.Sections() {
+	for _, s := range d.sections() {
 		out = append(out, s.Name)
 	}
 	return out

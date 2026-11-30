@@ -11,6 +11,13 @@
 # (ots "os" is os) instead of grepping literals, and ignores comments. The
 # selftest builds a throwaway tree under /tmp with the shapes the old grep let
 # through and asserts each one; it is fast (<0.5s) and part of `make gates`.
+#
+# RUN_SH_NOTE: `./run.sh` (and `FIXTURE=1 ./run.sh`) is a TRACKED SYMLINK to
+# ../zen-run/zen-run.sh — a watcher that lives OUTSIDE this repository. A fresh
+# clone therefore has a dangling symlink: the demo targets below (`make
+# demo-rooted`, `make demo-scratch`) and `go run ./cmd/zen-def` still work, but
+# the auto-rebuild loop needs the sibling zen-run checkout next to this repo.
+# It is deliberately not vendored here.
 
 GO      ?= go
 BIN     := bin/zen-def
@@ -19,7 +26,7 @@ PKGS    := ./...
 RUNTIMESRC := internal cmd
 GATES   := ./check-gates.sh
 
-.PHONY: all build bin test short vet fmt gates no-exec-gate single-writer-gate gate-selftest interop demo-rooted demo-scratch clean
+.PHONY: all build bin test short race vet fmt gates no-exec-gate single-writer-gate gate-selftest interop demo-rooted demo-scratch clean
 
 all: gates vet test
 
@@ -34,6 +41,11 @@ test:
 # tests that do not need the system shared-mime-info / oracle tools
 short:
 	$(GO) test -short $(PKGS)
+
+# the whole suite under the race detector (the async loads: catalog, icons,
+# descriptions, the repaint callback). Slow, and the timing tests relax.
+race:
+	$(GO) test -race $(PKGS)
 
 vet:
 	$(GO) vet $(PKGS)

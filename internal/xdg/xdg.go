@@ -45,8 +45,7 @@ type Env struct {
 	DataDirs       []string // ordered, DataHome first, then $XDG_DATA_DIRS
 	CurrentDesktop []string // $XDG_CURRENT_DESKTOP split on ':'
 
-	localeRaw   string // the locale string before it was cut to language_COUNTRY
-	sessionType string // $XDG_SESSION_TYPE ("x11", "wayland", "")
+	localeRaw string // the locale string before it was cut to language_COUNTRY
 	// themeHint is $GTK_THEME, kept at load time because the colour-scheme
 	// probe below must stay a pure function of the injected environment (the
 	// same reason FromEnvLookup exists at all).
@@ -92,9 +91,8 @@ func FromEnvLookup(getenv func(string) string, home string, current []string) En
 
 		ConfigDirs: dirList(getenv("XDG_CONFIG_DIRS"), specConfigDirs),
 
-		localeRaw:   localeRaw(getenv),
-		sessionType: strings.TrimSpace(getenv("XDG_SESSION_TYPE")),
-		themeHint:   strings.TrimSpace(getenv("GTK_THEME")),
+		localeRaw: localeRaw(getenv),
+		themeHint: strings.TrimSpace(getenv("GTK_THEME")),
 	}
 	e.Locale = cutLocale(e.localeRaw)
 

@@ -371,6 +371,11 @@ func PlanUnsetDefault(e xdg.Env, d *Doc, t mime.Type, opts PlanOptions) (*Plan, 
 
 // PlanAddAssociation puts id at the front of [Added Associations] for t without
 // touching the default (the "show it in Open With anyway" action).
+//
+// The plan step for a feature the UI does not offer yet: no dialog calls it, so
+// it is exercised only by its tests until the "add association" action lands.
+// It is kept exported and covered on purpose — deleting it would delete the
+// capability, not just the call site.
 func PlanAddAssociation(e xdg.Env, d *Doc, t mime.Type, id string, opts PlanOptions) (*Plan, error) {
 	n, err := checkTarget(d, t)
 	if err != nil {

@@ -349,6 +349,7 @@ make gates          # the two rules: no subprocesses, one file writer (./check-g
 make gate-selftest  # checks the checker: aliased imports, syscall traps, comment false positives
 make fmt            # go fmt ./...
 make short          # tests that need no system MIME database or oracle tools
+make race           # go test -race ./... (the timing tests relax under it)
 make interop        # the oracle-backed tests (skips missing tools)
 go test -race ./internal/... -count=1
 ```

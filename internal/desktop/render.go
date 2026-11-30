@@ -572,7 +572,7 @@ func insertSorted(list []string, id string) []string {
 	return out
 }
 
-// RenderMIMECache produces the exact bytes of the `mimeinfo.cache` that
+// renderMIMECache produces the exact bytes of the `mimeinfo.cache` that
 // `update-desktop-database <dir>` writes (F10, F19: without this file the
 // entry is invisible to every GLib consumer). dir must already be
 // Root-resolved (the shape xdg.Env.ApplicationsDirs hands out); the scan
@@ -585,11 +585,11 @@ func insertSorted(list []string, id string) []string {
 // first": the id order in the cache decides a consumer's implicit pick,
 // F19); remaining ids keep the tool's filename order. A directory with no
 // MIME-declaring entry yields the header line alone, like the tool.
-func RenderMIMECache(e xdg.Env, dir string, ids []string) ([]byte, error) {
+func renderMIMECache(e xdg.Env, dir string, ids []string) ([]byte, error) {
 	return renderCache(e, dir, ids, nil, nil)
 }
 
-// RenderMIMECacheChange is RenderMIMECache for a directory that is about to
+// RenderMIMECacheChange is renderMIMECache for a directory that is about to
 // change: add names the types an id WILL declare (a registration: the file is
 // not on disk yet when the plan is made) and drop names the ids that are about
 // to disappear (a removal, where the scan would still see the file). The type
@@ -597,7 +597,7 @@ func RenderMIMECache(e xdg.Env, dir string, ids []string) ([]byte, error) {
 // bytes still match what update-desktop-database writes afterwards (F36).
 //
 // add is keyed by desktop id; drop is a list of ids. Both may be nil/empty, in
-// which case the result is byte-identical to RenderMIMECache.
+// which case the result is byte-identical to renderMIMECache.
 func RenderMIMECacheChange(e xdg.Env, dir string, priority []string, add map[string][]mime.Type, drop []string) ([]byte, error) {
 	return renderCache(e, dir, priority, add, drop)
 }

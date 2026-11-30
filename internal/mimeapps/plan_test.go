@@ -238,7 +238,7 @@ func TestPlanExecMissingWarning(t *testing.T) {
 	d := mustWriteAndLoadMissing(t, s.Registry())
 	opts := PlanOptions{Hints: Hints{ExecProblem: func(id string) string {
 		if id == "ghost.desktop" {
-			return "/media/jang/ghost/ghost is not readable right now"
+			return "/opt/ghost/ghost is not readable right now"
 		}
 		return ""
 	}}}

@@ -125,9 +125,6 @@ func (e Env) DesktopIDPart() string {
 	return strings.ToLower(e.CurrentDesktop[0])
 }
 
-// SessionType is $XDG_SESSION_TYPE ("x11", "wayland", "tty", "").
-func (e Env) SessionType() string { return e.sessionType }
-
 // layerCandidate is one file a precedence step offers. missingOK says the
 // file is kept as a layer even when it is not on disk (provenance: the UI
 // names the places it asked); false means "list it only when it is really

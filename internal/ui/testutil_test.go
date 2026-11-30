@@ -130,7 +130,6 @@ func (f *fixture) env() xdg.Env {
 	f.t.Setenv("XDG_CONFIG_DIRS", "/etc/xdg")
 	f.t.Setenv("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
 	f.t.Setenv("XDG_MENU_PREFIX", "")
-	f.t.Setenv("XDG_SESSION_TYPE", "x11")
 	f.t.Setenv("XDG_CURRENT_DESKTOP", f.desktop)
 	f.t.Setenv("LANGUAGE", "en")
 	f.t.Setenv("LANG", "en_US.UTF-8")

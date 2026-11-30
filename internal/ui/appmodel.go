@@ -66,9 +66,6 @@ func (m *Model) AppSel() int { return m.appSel }
 // AppDetailData is the right-hand pane, or nil.
 func (m *Model) AppDetailData() *AppDetail { return m.appDetail }
 
-// AppQueryShown is the Applications tab's filter text.
-func (m *Model) AppQueryShown() string { return m.appQuery }
-
 // SetAppQuery replaces the Applications filter and rebuilds the list.
 func (m *Model) SetAppQuery(q string) {
 	if q == m.appQuery {

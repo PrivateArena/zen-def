@@ -83,8 +83,8 @@ func TestSpecDefaultsWhenUnset(t *testing.T) {
 	if e.DesktopIDPart() != "" {
 		t.Errorf("DesktopIDPart = %q, want empty", e.DesktopIDPart())
 	}
-	if e.MenuPrefix != "" || e.SessionType() != "" || e.Locale != "" {
-		t.Errorf("MenuPrefix/SessionType/Locale = %q/%q/%q, want empty", e.MenuPrefix, e.SessionType(), e.Locale)
+	if e.MenuPrefix != "" || e.Locale != "" {
+		t.Errorf("MenuPrefix/Locale = %q/%q, want empty", e.MenuPrefix, e.Locale)
 	}
 	// The user registry is the write target even when nothing exists yet.
 	if got, want := e.RegistryWriteTarget(), "/home/u/.config/mimeapps.list"; got != want {
@@ -387,7 +387,6 @@ func TestNoHomeIsNotFatal(t *testing.T) {
 	_ = zero.LocaleCandidates()
 	_ = zero.EffectiveWriteTargets()
 	_ = zero.DesktopIDPart()
-	_ = zero.SessionType()
 
 	t.Setenv("HOME", "")
 	if got := Load(); got.Valid() {

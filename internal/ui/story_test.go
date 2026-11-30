@@ -390,7 +390,9 @@ func storyBinary(t *testing.T, home string) string {
 }
 
 // portableFirefox finds a REAL portable browser without hardcoding a host
-// path (plan §4: /media/jang/… appears in no Go file). The order is:
+// path (plan §4: the developer's own mount point appears in no Go file —
+// TestNoHostPathInGoFiles in hostpath_test.go is what keeps that promise).
+// The order is:
 //
 //	ZENDEF_TEST_BINARY                       — the honest knob
 //	<dirname of $HOME>/PortableApp/firefox   — the layout this box uses
@@ -682,12 +684,14 @@ func (s *story) checkRegistry(t *testing.T) {
 			t.Errorf("an [Added Associations] line is not a list: %q", l)
 		}
 	}
-	// Exactly the five WebBrowser types, in both sections.
-	for _, typ := range []string{"x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml", "application/xml"} {
-		if _, ok := defs[typ]; !ok {
+	// Every type of the shipped WebBrowser bundle, in both sections: the list
+	// comes from the table the wizard wrote from, so a bundle edit cannot make
+	// this loop silently check a stale five.
+	for _, typ := range mime.DefaultRoleTable().Types(mime.RoleWebBrowser) {
+		if _, ok := defs[string(typ)]; !ok {
 			t.Errorf("[Default Applications] has no line for %s:\n%s", typ, got)
 		}
-		if _, ok := adds[typ]; !ok {
+		if _, ok := adds[string(typ)]; !ok {
 			t.Errorf("[Added Associations] has no line for %s (F24):\n%s", typ, got)
 		}
 	}

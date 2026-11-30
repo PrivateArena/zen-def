@@ -132,7 +132,7 @@ func TestIconIndexConcurrent(t *testing.T) {
 			defer wg.Done()
 			for n := 0; n < 2000; n++ {
 				ix.Get("firefox-portable", 48) // may be "" before ready
-				_ = ix.Ready()
+				_ = ix.scanReady()
 			}
 		}(i)
 	}

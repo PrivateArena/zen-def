@@ -41,7 +41,7 @@ func TestRenderMIMECacheMatchesTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ours, err := RenderMIMECache(xdg.LoadUnder(""), dir, nil)
+	ours, err := renderMIMECache(xdg.LoadUnder(""), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

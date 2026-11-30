@@ -140,7 +140,7 @@ func (w *wizardDialog) Layout(gtx layout.Context, th *material.Theme, m *Model, 
 	maxW := gtx.Dp(unit.Dp(720))
 	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return card(gtx, th, func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Max.X = minInt(gtx.Constraints.Max.X, maxW)
+			gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, maxW)
 			return w.content(gtx, th, m, icons)
 		})
 	})
@@ -180,7 +180,7 @@ func (w *wizardDialog) content(gtx layout.Context, th *material.Theme, m *Model,
 		// The body grows with its content and stops at 340dp; past that it
 		// scrolls, so the footer below is always on screen.
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Max.Y = minInt(gtx.Constraints.Max.Y, gtx.Dp(unit.Dp(340)))
+			gtx.Constraints.Max.Y = min(gtx.Constraints.Max.Y, gtx.Dp(unit.Dp(340)))
 			w.scroll.Axis = layout.Vertical
 			lst := material.List(th, &w.scroll)
 			return w.wheel.scroll(gtx, &w.scroll.List, len(ws), m.ScrollSpeed(), func(gtx layout.Context) layout.Dimensions {
@@ -580,7 +580,7 @@ func (e *editorDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 	maxW := gtx.Dp(unit.Dp(700))
 	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return card(gtx, th, func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Max.X = minInt(gtx.Constraints.Max.X, maxW)
+			gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, maxW)
 			var ws []layout.Widget
 			ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 				return layout.UniformInset(unit.Dp(4)).Layout(gtx,
@@ -705,7 +705,7 @@ func (r *removeDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 	maxW := gtx.Dp(unit.Dp(640))
 	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return card(gtx, th, func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Max.X = minInt(gtx.Constraints.Max.X, maxW)
+			gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, maxW)
 			var ws []layout.Widget
 			ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 				return layout.UniformInset(unit.Dp(4)).Layout(gtx,
@@ -814,8 +814,6 @@ func noteW(th *material.Theme, c color.NRGBA, s string) layout.Widget {
 }
 
 func typeNames(ts []mime.Type) []string { return toStrings(ts) }
-
-func minInt(a, b int) int { return min(a, b) }
 
 // iconPlaceholder is the square drawn when a candidate has no readable raster.
 func iconPlaceholder(gtx layout.Context, p pal, px int) layout.Dimensions {

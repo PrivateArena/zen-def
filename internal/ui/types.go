@@ -657,9 +657,6 @@ func badge(s string, th *material.Theme) string { return "(" + s + ")" }
 // buttonBar: the two actions. Their enable rule is the model's (CanAssign,
 // CanUnset), never a condition in this file.
 func buttonBar(gtx layout.Context, th *material.Theme, t *typesTab, m *Model) layout.Dimensions {
-	if m.roleActive() {
-		// The strip is on: say what the one button really does.
-	}
 	return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -727,17 +724,6 @@ func framed(th *material.Theme, w layout.Widget) layout.Widget {
 		call.Add(gtx.Ops)
 		return dims
 	}
-}
-
-// paintRounded fills a rounded rectangle at the current origin.
-func paintRounded(gtx layout.Context, size image.Point, radius int, c color.NRGBA) {
-	fillRounded(gtx, image.Rectangle{Max: size}, radius, c)
-}
-
-// paintRoundedInset fills a rounded rectangle inset by px on every side.
-func paintRoundedInset(gtx layout.Context, size image.Point, radius, px int, c color.NRGBA) {
-	r := image.Rectangle{Min: image.Pt(px, px), Max: image.Pt(size.X-px, size.Y-px)}
-	fillRounded(gtx, r, radius, c)
 }
 
 func fillRounded(gtx layout.Context, r image.Rectangle, radius int, c color.NRGBA) {

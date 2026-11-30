@@ -230,10 +230,6 @@ func Load(e xdg.Env, x Extra) (*DB, Report) {
 	return loadDirs(e.MimeDirs(), x)
 }
 
-// LoadStd is Load with nothing to seed, for callers that have no registry or
-// catalog yet (plan §5.2).
-func LoadStd(e xdg.Env) (*DB, Report) { return Load(e, Extra{}) }
-
 // entrySource is a bit set of the places a type name came from.
 type entrySource uint8
 
@@ -937,15 +933,14 @@ type searchable struct {
 }
 
 // searchIndex is the immutable snapshot Search reads. Rows stay in universe
-// order; n1/n2/n3 is an inverted index over the 1-, 2- and 3-byte windows at
-// every position of every searchable string. A query of length n uses the
-// n-byte index, so the candidate list is a superset of the true matches —
-// never a subset — and is usually a few dozen rows out of 1122. A query longer
-// than 3 bytes uses the 3-byte index on its first three bytes; a 1-byte query
-// has no useful filter and scans the rows.
+// order; n2/n3 is an inverted index over the 2- and 3-byte windows at every
+// position of every searchable string. A query of length n uses the n-byte
+// index, so the candidate list is a superset of the true matches — never a
+// subset — and is usually a few dozen rows out of 1122. A query longer than 3
+// bytes uses the 3-byte index on its first three bytes; a 1-byte query has no
+// useful filter and scans the rows.
 type searchIndex struct {
 	rows []searchable
-	n1   map[uint32][]int32
 	n2   map[uint32][]int32
 	n3   map[uint32][]int32
 }
@@ -955,7 +950,6 @@ type searchIndex struct {
 func (d *DB) buildIndex() *searchIndex {
 	ix := &searchIndex{
 		rows: make([]searchable, 0, len(d.all)),
-		n1:   make(map[uint32][]int32, 512),
 		n2:   make(map[uint32][]int32, 4096),
 		n3:   make(map[uint32][]int32, 8192),
 	}
@@ -1026,7 +1020,6 @@ func (ix *searchIndex) add(i int, keys ...string) {
 	id := int32(i)
 	for _, s := range keys {
 		for j := 0; j < len(s); j++ {
-			ix.push(ix.n1, uint32(s[j]), id)
 			if j+1 < len(s) {
 				ix.push(ix.n2, uint32(s[j])<<8|uint32(s[j+1]), id)
 			}

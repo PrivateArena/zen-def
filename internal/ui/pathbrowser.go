@@ -41,9 +41,6 @@ func (m *Model) BrowseDir() string {
 	return w.BrowseDir
 }
 
-// BrowseShown reports whether the browser is open inside step 1.
-func (m *Model) BrowseShown() bool { return m.wizard != nil && m.wizard.Browsing }
-
 // BrowseOpen shows the browser, starting at the binary's directory when one is
 // already typed, so registering "/opt/foo/foo" starts in "/opt/foo".
 func (m *Model) BrowseOpen() {

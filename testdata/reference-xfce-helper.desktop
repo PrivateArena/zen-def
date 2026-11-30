@@ -4,8 +4,8 @@ Version=1.0
 Encoding=UTF-8
 Type=X-XFCE-Helper
 X-XFCE-Category=MailReader
-X-XFCE-CommandsWithParameter=/media/jang/home/PortableApp/betterbird/betterbird "%s"
+X-XFCE-CommandsWithParameter=/opt/PortableApp/betterbird/betterbird "%s"
 Icon=betterbird
 Name=betterbird
-X-XFCE-Commands=/media/jang/home/PortableApp/betterbird/betterbird
+X-XFCE-Commands=/opt/PortableApp/betterbird/betterbird
 
