@@ -232,7 +232,7 @@ type colourPatch map[string]color.NRGBA
 // of pal, keyed by that field's own name in the spelling the settings file
 // uses (snake_case), and applied by a setter that touches exactly that field.
 // appearance_test.go asserts the set against the struct itself and against the
-// list the README prints, so the three cannot drift apart — and a palette field
+// list PROJECT_OVERVIEW.md prints, so the three cannot drift apart — and a palette field
 // added without a line here is a failing test, not an unpatchable colour.
 var palColours = map[string]func(*pal, color.NRGBA){
 	"bg":          func(p *pal, c color.NRGBA) { p.bg = c },
@@ -249,7 +249,7 @@ var palColours = map[string]func(*pal, color.NRGBA){
 }
 
 // palColourNames is every key of palColours, sorted: what a note lists and what
-// a test compares the README against.
+// a test compares the documented list against.
 func palColourNames() []string {
 	out := make([]string, 0, len(palColours))
 	for k := range palColours {

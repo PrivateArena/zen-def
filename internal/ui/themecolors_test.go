@@ -134,9 +134,10 @@ func TestParseHexColourAcceptsTheThreeSpellings(t *testing.T) {
 	}
 }
 
-// TestThemeColorNamesAreOneList is the drift guard the README leans on: the
-// patch table, the pal struct and the list printed in the README are three
-// spellings of one fact, and this test is what stops them disagreeing.
+// TestThemeColorNamesAreOneList is the drift guard the settings documentation
+// leans on: the patch table, the pal struct and the list printed in
+// PROJECT_OVERVIEW.md are three spellings of one fact, and this test is what
+// stops them disagreeing.
 func TestThemeColorNamesAreOneList(t *testing.T) {
 	// 1. the code's list == the struct's colour fields, derived by reflection.
 	want := paletteColourFields()
@@ -146,18 +147,18 @@ func TestThemeColorNamesAreOneList(t *testing.T) {
 			"a palette field nobody can patch is a bug in the patch table", got, want)
 	}
 
-	// 2. the README's list == the code's list.
-	raw, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	// 2. the documented list == the code's list.
+	raw, err := os.ReadFile(filepath.Join("..", "..", "PROJECT_OVERVIEW.md"))
 	if err != nil {
-		t.Skip("no README to check from this working directory")
+		t.Skip("no PROJECT_OVERVIEW.md to check from this working directory")
 	}
-	documented := readmeThemeColorNames(string(raw))
+	documented := docThemeColorNames(string(raw))
 	if len(documented) == 0 {
-		t.Fatal("README.md no longer carries the `theme_colors keys:` line this test reads")
+		t.Fatal("PROJECT_OVERVIEW.md no longer carries the `theme_colors keys:` line this test reads")
 	}
 	sort.Strings(documented)
 	if strings.Join(documented, ",") != strings.Join(got, ",") {
-		t.Errorf("the README documents %v and the code accepts %v: fix one of them", documented, got)
+		t.Errorf("PROJECT_OVERVIEW.md documents %v and the code accepts %v: fix one of them", documented, got)
 	}
 }
 
@@ -193,11 +194,11 @@ func snakeCase(s string) string {
 	return b.String()
 }
 
-// readmeThemeColorNames reads the documented list back out of the README line
-// that begins "theme_colors keys:".
-func readmeThemeColorNames(readme string) []string {
+// docThemeColorNames reads the documented list back out of the line in
+// PROJECT_OVERVIEW.md that begins "theme_colors keys:".
+func docThemeColorNames(doc string) []string {
 	re := regexp.MustCompile(`(?m)^theme_colors keys: (.+)$`)
-	m := re.FindStringSubmatch(readme)
+	m := re.FindStringSubmatch(doc)
 	if m == nil {
 		return nil
 	}

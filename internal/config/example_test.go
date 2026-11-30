@@ -1,6 +1,6 @@
 package config
 
-// The shipped example settings file, graded: it must be the file the README
+// The shipped example settings file, graded: it must be the file the docs
 // describes — valid JSON, every key a real key, and nothing in it that
 // sanitise() would have to repair. config.json itself is the app's own save
 // target when the app is run from the tree, so it is gitignored and cannot

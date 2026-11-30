@@ -63,7 +63,7 @@ type Config struct {
 	// outranks the file for that change — it only says what the box looks like
 	// when the dialog opens. They are *bool for the reason Rule 1 above gives:
 	// absent means "the shipped default", which is not the same answer as
-	// false, and the shipped default is a named constant below so the README,
+	// false, and the shipped default is a named constant below so the docs,
 	// the tests and the code cannot drift from each other.
 	//
 	// AddAddedAssociations is the plan dialog's and the wizard's "[Added
@@ -355,8 +355,8 @@ const (
 
 	// The four shipped defaults of the behaviour keys above: what a build that
 	// never saw a settings file does. They are named here, rather than spelled
-	// at the call sites, so that README, the tests and the code all quote the
-	// same answer — and so that changing one is one line that every test that
+	// at the call sites, so that PROJECT_OVERVIEW.md, the tests and the code all
+	// quote the same answer — and so that changing one is one line that every test that
 	// pins the old answer fails on.
 	//
 	// Each is the default of a decision the user still makes per change, not a
@@ -385,7 +385,7 @@ const (
 )
 
 // ThemeProfiles is every palette name the settings file may ask for, in the
-// order the README lists them. ThemeAuto is deliberately absent: it is the one
+// order PROJECT_OVERVIEW.md lists them. ThemeAuto is deliberately absent: it is the one
 // value that does not name a palette, and "painting the auto palette" is
 // nonsense. The UI asserts this list and its colour table agree
 // (internal/ui/appearance_test.go) — one list is a fact, two are a drift risk.

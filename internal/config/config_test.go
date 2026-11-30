@@ -825,7 +825,7 @@ func TestTheNewWordKeysAreRepairedAndSaid(t *testing.T) {
 	}
 }
 
-// TestWindowSizeAbsentIsTheOldHardCodedNumbers pins the promise the README
+// TestWindowSizeAbsentIsTheOldHardCodedNumbers pins the promise the docs
 // makes: the shipped pair is exactly what cmd/zen-def used to pass, so a build
 // that never saw the file opens the same window.
 func TestWindowSizeAbsentIsTheOldHardCodedNumbers(t *testing.T) {

@@ -316,7 +316,7 @@ func darkWord(dark bool) string {
 
 // schemesFromConfig normalises the settings file's `extra_schemes` list into
 // the seed the MIME universe is loaded with, and adds one note per entry it had
-// to refuse. The rules are the ones the README prints:
+// to refuse. The rules are the ones PROJECT_OVERVIEW.md prints:
 //
 //   - "magnet" and "x-scheme-handler/magnet" are the same row, so a bare scheme
 //     gets the prefix and the answer is the prefixed spelling;
