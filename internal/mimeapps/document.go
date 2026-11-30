@@ -582,6 +582,16 @@ func splitList(raw string) (ids []string, term bool, tail string) {
 
 // looksLikeID accepts what a desktop id (or a list element) can be: no blanks,
 // no comment or list punctuation, and a dot.
+//
+// This is the READ side, and it is deliberately looser than the writing rule
+// desktop.IsID: it only has to recognise a token already sitting in a registry
+// as "not punctuation, not a comment", so that splitList can keep the rest of
+// the line byte-exact (F23: "gwenview.desktop ; comment" must not become a
+// second association). It never decides what zen-def will write — an
+// existing value it accepts is edited as text, and every id zen-def produces
+// goes through desktop.IsID, which is strict (letters, digits, . - _ and the
+// .desktop suffix). Making this one strict would drop hand-written registry
+// values the user still has to see.
 func looksLikeID(s string) bool {
 	if s == "" || !strings.Contains(s, ".") {
 		return false

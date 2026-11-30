@@ -455,3 +455,55 @@ func TestMissingToleratesAbsentFile(t *testing.T) {
 		t.Error("Load must report a missing file")
 	}
 }
+
+// TestLooksLikeIDIsTheTolerantReadMatcher pins the deliberate gap between the
+// two id questions: this matcher only decides whether a token already in a
+// registry value is a list member (so the rest of the line survives byte-exact,
+// F23), NOT whether zen-def would write such a name. The writing rule is the
+// strict desktop.IsID, which refuses the first group below.
+func TestLooksLikeIDIsTheTolerantReadMatcher(t *testing.T) {
+	tolerantOnly := []string{
+		"org.kde.kate",    // no .desktop suffix: a real value, never a file name
+		"a/b.desktop",     // a separator: kept as text, refused by the writer
+		"Firefox.Desktop", // the suffix is case-sensitive to the writer
+	}
+	for _, s := range tolerantOnly {
+		if !looksLikeID(s) {
+			t.Errorf("looksLikeID(%q) = false; the read side must recognise what a hand-edited registry holds", s)
+		}
+		if !strictIDRefuses(s) {
+			t.Errorf("the writer also accepts %q, so this test no longer shows the gap", s)
+		}
+	}
+	both := []string{"kate.desktop", "org.kde.kate.desktop", "Foo.Bar.desktop", "x-1_2.desktop"}
+	for _, s := range both {
+		if !looksLikeID(s) || !strictIDRefuses(s) == false {
+			t.Errorf("%q: both predicates should accept it", s)
+		}
+	}
+	for _, s := range []string{"", "no dot here", "a;b", "a=b", "a b", "x[1]", "tab\tx.desktop"} {
+		if looksLikeID(s) {
+			t.Errorf("looksLikeID(%q) = true; blanks and list/comment punctuation are not an id", s)
+		}
+	}
+}
+
+// strictIDRefuses is the writing rule (desktop.IsID), spelled here without
+// importing internal/desktop: mimeapps must not depend on the renderer.
+func strictIDRefuses(s string) bool {
+	if !strings.HasSuffix(s, ".desktop") {
+		return true
+	}
+	stem := strings.TrimSuffix(s, ".desktop")
+	if strings.Trim(stem, ".") == "" {
+		return true
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
+		default:
+			return true
+		}
+	}
+	return false
+}

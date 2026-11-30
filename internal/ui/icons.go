@@ -16,6 +16,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget/material"
 
+	"zen-def/internal/desktop"
 	"zen-def/internal/xdg"
 
 	_ "image/jpeg" // some icons on disk are JPEG
@@ -162,7 +163,7 @@ func max1(n int) int {
 // uppercase. "org.kde.kate.desktop" → "O"; a user's "firefox-portable.desktop"
 // → "F". It is a fallback label, not a name — the row prints the name anyway.
 func letterFor(id string) string {
-	s := strings.TrimSuffix(id, ".desktop")
+	s := strings.TrimSuffix(id, desktop.EntrySuffix)
 	if s == "" {
 		return "?"
 	}

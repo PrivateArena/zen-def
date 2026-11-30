@@ -254,24 +254,24 @@ func (m *Model) checkBinary(p string) (bool, string) {
 	return true, ""
 }
 
-// validateID accepts what desktop.RenderEntry accepts, with the user's error
-// text rather than the package's.
+// validateID is the wizard's answer, and it IS desktop.IsID: the strict
+// writing rule RenderEntry applies, so an id this dialog accepts can never be
+// refused on the way to the disk the way it used to be, when the wizard, the
+// renderer and the registry reader each typed a charset of their own and no
+// two agreed. The one extra rule is zen-def's own and not the spec's: a
+// leading dot makes the file hidden, which no menu will ever show.
 func (m *Model) validateID(id string) error {
 	if id == "" {
 		return fmt.Errorf("the entry needs an id, e.g. firefox.desktop")
 	}
-	if !strings.HasSuffix(id, ".desktop") {
-		return fmt.Errorf("the id must end in .desktop: %s", id)
+	if !strings.HasSuffix(id, desktop.EntrySuffix) {
+		return fmt.Errorf("the id must end in %s: %s", desktop.EntrySuffix, id)
 	}
-	if strings.ContainsAny(id, "/\\") || strings.HasPrefix(id, ".") || id != filepath.Base(id) {
-		return fmt.Errorf("%q would not stay inside the applications directory", id)
+	if strings.HasPrefix(id, ".") {
+		return fmt.Errorf("%q would be a hidden file, which no menu shows", id)
 	}
-	for _, r := range strings.TrimSuffix(id, ".desktop") {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
-		default:
-			return fmt.Errorf("%q uses a character the desktop-entry spec forbids (letters, digits, . - _)", id)
-		}
+	if !desktop.IsID(id) {
+		return fmt.Errorf("%q is not a desktop id: letters, digits, '.', '-' and '_', with no path separator", id)
 	}
 	return nil
 }
@@ -657,7 +657,7 @@ func roleListsCategory(d mime.RoleDef, c string) bool {
 // prettyName is the plan's "de-dasherised basename": firefox-portable →
 // "Firefox Portable".
 func prettyName(binary string) string {
-	s := strings.TrimSuffix(filepath.Base(filepath.Clean(binary)), ".desktop")
+	s := strings.TrimSuffix(filepath.Base(filepath.Clean(binary)), desktop.EntrySuffix)
 	s = strings.NewReplacer("-", " ", "_", " ", ".", " ").Replace(s)
 	out := strings.Fields(s)
 	for i, w := range out {
@@ -778,10 +778,10 @@ func (m *Model) BuildWizardPlan() {
 		ws = append(ws, hw...)
 		ops = append(ops, mimeapps.Op{Path: hpath, Group: "Xfce helper", Key: label, Kind: mimeapps.OpSet})
 		fmt.Fprintf(&text, "\n4. WRITE %s\n   and %s → %s\n", hpath,
-			filepath.Join(m.env.ResolvePath(filepath.Join(m.env.ConfigHome, "xfce4", "helpers.rc"))), label)
+			m.env.XfceHelpersRC(), label)
 	}
 
-	p := mimeapps.NewPlan(m.env, m.hints(), headlineType(types), ws, ops...)
+	p := mimeapps.NewPlan(m.env, m.hints(), m.headlineType(types), ws, ops...)
 	for _, t := range types {
 		if m.db != nil && m.db.Status(t) == mime.UnknownToSystem {
 			p.AddWarn(mimeapps.Warning{Code: mimeapps.WarnNotInDB,
@@ -805,21 +805,13 @@ func (m *Model) BuildWizardPlan() {
 	m.plan, m.planSet, m.planKind = p, true, planWizard
 }
 
-// headlineType is the type the receipt should speak about: the one a person
-// means by "my browser" when the selection contains it, and the first
-// otherwise. The MimeType= list stays alphabetical, so the bytes do not move.
-func headlineType(types []mime.Type) mime.Type {
-	for _, want := range []mime.Type{"x-scheme-handler/https", "x-scheme-handler/http", "x-scheme-handler/mailto"} {
-		for _, t := range types {
-			if t == want {
-				return t
-			}
-		}
-	}
-	if len(types) > 0 {
-		return types[0]
-	}
-	return ""
+// headlineType is the type the receipt should speak about. The answer comes
+// from the Common-tasks table (mime.RoleTable.Headline), so a bundle the
+// settings file defines is described by the same rule as a shipped one and the
+// headline of a role is one row of data, not a second list here. The
+// MimeType= list stays alphabetical, so the bytes do not move.
+func (m *Model) headlineType(types []mime.Type) mime.Type {
+	return m.roleTable().Headline(types)
 }
 
 // helperWrites is F11's pair: the helper .desktop in $DataHome/xfce4/helpers
@@ -830,9 +822,11 @@ func (m *Model) helperWrites(w *Wizard, en desktop.Entry) ([]mimeapps.Write, str
 		return nil, "", "", fmt.Errorf("no Xfce helper for %q: its role row names no helpers.rc category", w.XfceRole)
 	}
 	cat := d.Xfce
-	name := "custom-" + cat
-	helperID := name + ".desktop"
-	dir := m.env.ResolvePath(filepath.Join(m.env.DataHome, "xfce4", "helpers"))
+	// The file name, the helpers.rc value and the entry's Name= are one string:
+	// desktop.XfceHelperName owns the "custom-" prefix.
+	name := desktop.XfceHelperName(cat)
+	helperID := name + desktop.EntrySuffix
+	dir := m.env.XfceHelperDir()
 	hpath := filepath.Join(dir, helperID)
 	// Both X-XFCE keys name the SAME command, which is the path the entry's Exec
 	// runs: resolving one and not the other made the two keys disagree under
@@ -846,7 +840,7 @@ func (m *Model) helperWrites(w *Wizard, en desktop.Entry) ([]mimeapps.Write, str
 	if err != nil {
 		return nil, "", "", err
 	}
-	rc := m.env.ResolvePath(filepath.Join(m.env.ConfigHome, "xfce4", "helpers.rc"))
+	rc := m.env.XfceHelpersRC()
 	kw, err := mimeapps.PatchKV(rc, cat, name)
 	if err != nil {
 		return nil, "", "", err
@@ -896,7 +890,7 @@ func (m *Model) wizardEntry(w *Wizard, types []mime.Type) (desktop.Entry, error)
 			en.Keys["Categories"] = cats + ";"
 		}
 		if en.Type == "" {
-			en.Type = "Application"
+			en.Type = desktop.TypeApplication
 			en.Keys["Type"] = en.Type
 		}
 		return en, nil
@@ -909,7 +903,7 @@ func (m *Model) wizardEntry(w *Wizard, types []mime.Type) (desktop.Entry, error)
 		Exec:       exec,
 		Mimes:      types,
 		Categories: splitListCI(m.categoriesFor(w.Roles)),
-		Type:       "Application",
+		Type:       desktop.TypeApplication,
 	}, nil
 }
 
@@ -1039,10 +1033,12 @@ func (m *Model) BeginEdit(id string) error {
 	if p := m.userEntryPath(id); p != "" {
 		e.Kind, e.Source = "user entry", p
 	}
+	// Every key the form has no field for is carried over, and said out loud:
+	// the field set is desktop.EditedKeys(), the key table's Edited column, so
+	// a key the editor does not touch (Comment, GenericName, Type, …) can never
+	// be silently missing from the "kept untouched" line again.
 	for k := range en.Keys {
-		switch k {
-		case "Type", "Name", "Icon", "Exec", "MimeType", "Categories", "Comment", "GenericName", "Terminal", "NoDisplay", "Hidden":
-		default:
+		if !desktop.IsEdited(k) {
 			e.Kept = append(e.Kept, k)
 		}
 	}
@@ -1107,6 +1103,20 @@ func (m *Model) EditorSetBool(field string, on bool) {
 	m.BuildEditPlan()
 }
 
+// boolField is the current value of one editorBoolFields row, asked by the
+// field id the table carries (the dialog owns no logic of its own).
+func (e *Editor) boolField(field string) bool {
+	switch field {
+	case "terminal":
+		return e.Terminal
+	case "nodisplay":
+		return e.NoDisplay
+	case "hidden":
+		return e.Hidden
+	}
+	return false
+}
+
 // BuildEditPlan renders what the editor currently says. The save is
 // RenderEntry of the MERGED entry, so keys the form has no field for survive.
 func (m *Model) BuildEditPlan() {
@@ -1164,7 +1174,7 @@ func (m *Model) BuildEditPlan() {
 	}
 	setOrDelete(en.Keys, "Categories", ct)
 	if en.Type == "" {
-		en.Type = "Application"
+		en.Type = desktop.TypeApplication
 	}
 	if en.Keys["Type"] == "" {
 		en.Keys["Type"] = en.Type
@@ -1383,7 +1393,7 @@ func (m *Model) BuildRemovePlan() {
 		fmt.Fprintf(&text, "   GLib will silently open something else for them (F20).\n")
 	}
 
-	p := mimeapps.NewPlan(m.env, m.hints(), headlineType(r.Dangling), ws, ops...)
+	p := mimeapps.NewPlan(m.env, m.hints(), m.headlineType(r.Dangling), ws, ops...)
 	if len(r.NotUnset) > 0 {
 		p.AddWarn(mimeapps.Warning{
 			Code: mimeapps.WarnShadowed,

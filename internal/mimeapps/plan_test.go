@@ -1,6 +1,8 @@
 package mimeapps
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -560,4 +562,110 @@ func TestShadowDecisionsComeFromWinningShadow(t *testing.T) {
 	if !strings.Contains(err.Error(), xdg.ShadowGlob()) {
 		t.Errorf("refusal %q does not name xdg.ShadowGlob() (%q)", err, xdg.ShadowGlob())
 	}
+}
+
+// TestPlanSetDefaultIsTheOneElementCaseOfPlanSetDefaults pins the dedup: the
+// single-type planner IS the plural one with one assignment, so its plan type,
+// its Ops, its warnings, its Preview text and its bytes must be
+// indistinguishable — under every option combination, the shadow write
+// included, which is where the two bodies used to keep separate copies of the
+// same rules and the same two warning sentences.
+func TestPlanSetDefaultIsTheOneElementCaseOfPlanSetDefaults(t *testing.T) {
+	hints := Hints{ExecProblem: func(id string) string {
+		if id == "ghost.desktop" {
+			return "/bin/ghost is not executable"
+		}
+		return ""
+	}}
+	plain := newScratch(t)
+	plainReg := plain.put(".config/mimeapps.list",
+		"[Added Associations]\ntext/plain=kwrite.desktop;kate.desktop;\n\n"+
+			"[Default Applications]\ntext/plain=kate.desktop;old.desktop;\ntext/html=firefox.desktop\n", 0o644)
+	shadowed := newScratchDesktop(t, "XFCE")
+	shadowReg := shadowed.put(".config/mimeapps.list", "[Default Applications]\ntext/plain=kate.desktop\n", 0o644)
+	shadowed.put(".config/xfce-mimeapps.list", "[Default Applications]\ntext/plain=dolphin.desktop\n", 0o644)
+
+	boxes := []struct {
+		name    string
+		env     xdg.Env
+		loadReg func() *Doc
+	}{
+		{"plain", plain.Env, func() *Doc { return mustLoad(t, plainReg) }},
+		{"shadowed", shadowed.Env, func() *Doc { return mustLoad(t, shadowReg) }},
+	}
+	options := []PlanOptions{
+		{},
+		{AddAssoc: true},
+		{Hints: hints},
+		{AddAssoc: true, Hints: hints},
+		{AddAssoc: true, AlsoWriteShadow: true, Hints: hints},
+	}
+	for _, box := range boxes {
+		for _, opts := range options {
+			for _, id := range []string{"brave.desktop", "kate.desktop", "old.desktop", "ghost.desktop"} {
+				one, err1 := PlanSetDefault(box.env, box.loadReg(), mime.Type("text/plain"), id, opts)
+				many, err2 := PlanSetDefaults(box.env, box.loadReg(), []Assignment{{Type: "text/plain", ID: id}}, opts)
+				if (err1 == nil) != (err2 == nil) {
+					t.Fatalf("%s/%+v/%s: errors disagree: %v vs %v", box.name, opts, id, err1, err2)
+				}
+				if err1 != nil {
+					if err1.Error() != err2.Error() {
+						t.Errorf("%s/%+v/%s: error texts differ: %q vs %q", box.name, opts, id, err1, err2)
+					}
+					continue
+				}
+				if one.Type() != many.Type() {
+					t.Errorf("%s/%+v/%s: plan type %q vs %q", box.name, opts, id, one.Type(), many.Type())
+				}
+				if d := opsDiff(one.Ops, many.Ops); d != "" {
+					t.Errorf("%s/%+v/%s: ops differ: %s", box.name, opts, id, d)
+				}
+				if d := warningsDiff(one.Warnings, many.Warnings); d != "" {
+					t.Errorf("%s/%+v/%s: warnings differ: %s", box.name, opts, id, d)
+				}
+				if d := writesDiff(one.Writes, many.Writes); d != "" {
+					t.Errorf("%s/%+v/%s: writes differ: %s", box.name, opts, id, d)
+				}
+				if one.Preview() != many.Preview() {
+					t.Errorf("%s/%+v/%s: preview differs:\n%s\nvs\n%s", box.name, opts, id, one.Preview(), many.Preview())
+				}
+			}
+		}
+	}
+}
+
+func opsDiff(a, b []Op) string {
+	if len(a) != len(b) {
+		return fmt.Sprintf("%d ops vs %d: %+v vs %+v", len(a), len(b), a, b)
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return fmt.Sprintf("op %d: %+v vs %+v", i, a[i], b[i])
+		}
+	}
+	return ""
+}
+
+func warningsDiff(a, b []Warning) string {
+	if len(a) != len(b) {
+		return fmt.Sprintf("%d warnings vs %d: %+v vs %+v", len(a), len(b), a, b)
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return fmt.Sprintf("warning %d: %+v vs %+v", i, a[i], b[i])
+		}
+	}
+	return ""
+}
+
+func writesDiff(a, b []Write) string {
+	if len(a) != len(b) {
+		return fmt.Sprintf("%d writes vs %d", len(a), len(b))
+	}
+	for i := range a {
+		if a[i].Path != b[i].Path || !bytes.Equal(a[i].Bytes, b[i].Bytes) || a[i].Mode != b[i].Mode {
+			return fmt.Sprintf("write %d: %s(%o) vs %s(%o)", i, a[i].Path, a[i].Mode, b[i].Path, b[i].Mode)
+		}
+	}
+	return ""
 }

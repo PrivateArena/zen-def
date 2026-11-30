@@ -3,6 +3,7 @@ package xdg
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -246,7 +247,7 @@ func TestShadowIsALayerOnlyWhenSessionDesktopSet(t *testing.T) {
 				if !ok {
 					t.Fatalf("shadow %q missing from %+v", d, reported)
 				}
-				wantWin := contains(tt.wantWins, d)
+				wantWin := slices.Contains(tt.wantWins, d)
 				if s.Wins != wantWin {
 					t.Errorf("shadow %q Wins = %v, want %v (%s)", d, s.Wins, wantWin, s.Why)
 				}
@@ -265,7 +266,7 @@ func TestShadowIsALayerOnlyWhenSessionDesktopSet(t *testing.T) {
 				t.Fatalf("EffectiveWriteTargets = %q, want our registry first", targets)
 			}
 			for _, s := range reported {
-				has := contains(targets, s.Path)
+				has := slices.Contains(targets, s.Path)
 				if has != s.Wins {
 					t.Errorf("EffectiveWriteTargets %q: shadow %q present = %v, want %v", targets, s.Desktop, has, s.Wins)
 				}

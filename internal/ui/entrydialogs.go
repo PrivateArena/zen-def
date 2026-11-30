@@ -558,6 +558,32 @@ type editorDialog struct {
 	pal    pal
 }
 
+// editorTextField is one text row of the structured editor. Key names the
+// desktop key the row writes — it is the key table's Edited column, so the
+// form, the "kept untouched" line and the renderer all speak one vocabulary —
+// Field is the id EditorSet takes, Label the caption, Hint the placeholder.
+//
+// The two lists below ARE the form; TestEditorFormEditsExactlyTheEditedKeys
+// fails if they ever disagree with desktop.EditedKeys().
+type editorTextField struct{ key, field, label, hint string }
+
+var editorTextFields = []editorTextField{
+	{"Name", "name", "Name", "Firefox (Portable)"},
+	{"Icon", "icon", "Icon", "theme name or an absolute path"},
+	{"Exec", "exec", "Exec", "/path/to/program %u"},
+	{"MimeType", "types", "MimeType", "text/html;x-scheme-handler/https;"},
+	{"Categories", "categories", "Categories", "Network;WebBrowser;"},
+}
+
+// editorBoolField is one checkbox of the same form, same three names.
+type editorBoolField struct{ key, field, label string }
+
+var editorBoolFields = []editorBoolField{
+	{"Terminal", "terminal", "Terminal"},
+	{"NoDisplay", "nodisplay", "NoDisplay"},
+	{"Hidden", "hidden", "Hidden"},
+}
+
 // Layout draws the structured editor.
 func (e *editorDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) layout.Dimensions {
 	ed := m.EditorData()
@@ -589,18 +615,14 @@ func (e *editorDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 			if ed.Warning != "" {
 				ws = append(ws, noteW(th, e.pal.err, ed.Warning))
 			}
-			for _, f := range []struct {
-				label, value, hint, key string
-				ed                      *widget.Editor
-				shown                   *string
-			}{
-				{"Name", ed.Name, "Firefox (Portable)", "name", &e.name, &e.nameShow},
-				{"Icon", ed.Icon, "theme name or an absolute path", "icon", &e.icon, &e.iconShow},
-				{"Exec", ed.Exec, "/path/to/program %u", "exec", &e.exec, &e.execShow},
-				{"MimeType", ed.Mimes, "text/html;x-scheme-handler/https;", "types", &e.types, &e.typesShow},
-				{"Categories", ed.Categories, "Network;WebBrowser;", "categories", &e.cats, &e.catsShow},
-			} {
-				f := f
+			texts := []*widget.Editor{&e.name, &e.icon, &e.exec, &e.types, &e.cats}
+			shown := []*string{&e.nameShow, &e.iconShow, &e.execShow, &e.typesShow, &e.catsShow}
+			values := []string{ed.Name, ed.Icon, ed.Exec, ed.Mimes, ed.Categories}
+			for i, f := range editorTextFields {
+				if i >= len(texts) || i >= len(values) {
+					break // the tables and the widgets are checked by test, not here
+				}
+				f, ed2, sh, val := f, texts[i], shown[i], values[i]
 				ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 					return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
@@ -608,8 +630,8 @@ func (e *editorDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 								return framed(th, func(gtx layout.Context) layout.Dimensions {
 									return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-										return syncField(gtx, th, f.ed, f.shown, f.value, f.hint,
-											func(s string) { m.EditorSet(f.key, s) })
+										return syncField(gtx, th, ed2, sh, val, f.hint,
+											func(s string) { m.EditorSet(f.field, s) })
 									})
 								})(gtx)
 							}),
@@ -617,19 +639,15 @@ func (e *editorDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) 
 					})
 				})
 			}
-			for _, b := range []struct {
-				label, key string
-				w          *widget.Bool
-				value      bool
-			}{
-				{"Terminal", "terminal", &e.terminal, ed.Terminal},
-				{"NoDisplay", "nodisplay", &e.nodisplay, ed.NoDisplay},
-				{"Hidden", "hidden", &e.hidden, ed.Hidden},
-			} {
-				b := b
+			bools := []*widget.Bool{&e.terminal, &e.nodisplay, &e.hidden}
+			for i, f := range editorBoolFields {
+				if i >= len(bools) {
+					break
+				}
+				f, b := f, bools[i]
 				ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 					return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return syncCheck(gtx, th, b.w, b.label, b.value, func(on bool) { m.EditorSetBool(b.key, on) })
+						return syncCheck(gtx, th, b, f.label, ed.boolField(f.field), func(on bool) { m.EditorSetBool(f.field, on) })
 					})
 				})
 			}

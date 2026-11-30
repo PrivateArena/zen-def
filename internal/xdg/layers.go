@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -364,7 +365,7 @@ func (e Env) EffectiveWriteTargets() []string {
 	if p := e.RegistryWriteTarget(); p != "" {
 		out = append(out, p)
 	}
-	if s, ok := e.WinningShadow(); ok && !contains(out, s.Path) {
+	if s, ok := e.WinningShadow(); ok && !slices.Contains(out, s.Path) {
 		out = append(out, s.Path)
 	}
 	return out
@@ -514,11 +515,16 @@ func (e Env) dataSubdirs(sub string) []string {
 	return out
 }
 
-func contains(hay []string, needle string) bool {
-	for _, h := range hay {
-		if h == needle {
-			return true
-		}
-	}
-	return false
+// XfceHelpersRC is the one file the Xfce helper mechanism reads:
+// $ConfigHome/xfce4/helpers.rc, Root-resolved (F11). xdg-settings greps
+// "^WebBrowser=" there; zen-def patches the same line through PatchKV, and
+// both the writer and the preview text ask this question here.
+func (e Env) XfceHelpersRC() string {
+	return e.ResolvePath(filepath.Join(e.ConfigHome, "xfce4", "helpers.rc"))
+}
+
+// XfceHelperDir is the directory the helper .desktop files live in:
+// $DataHome/xfce4/helpers, Root-resolved.
+func (e Env) XfceHelperDir() string {
+	return e.ResolvePath(filepath.Join(e.DataHome, "xfce4", "helpers"))
 }

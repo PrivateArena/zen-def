@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -267,9 +268,12 @@ func GuessIcon(e xdg.Env, binary string) []string {
 	return out
 }
 
+// appendUnique appends the entries of add that dst does not hold yet, keeping
+// order. It is real behaviour (a first-wins list), not plain containment, so it
+// stays — but the "is it already there" question is the standard library's.
 func appendUnique(dst, add []string) []string {
 	for _, a := range add {
-		if !listHas(dst, a) {
+		if !slices.Contains(dst, a) {
 			dst = append(dst, a)
 		}
 	}

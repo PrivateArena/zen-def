@@ -147,7 +147,7 @@ func Catalog(e xdg.Env) ([]*App, Report) {
 		// the report counters — are deterministic.
 		for _, de := range dirents {
 			name := de.Name()
-			if !strings.HasSuffix(name, ".desktop") {
+			if !strings.HasSuffix(name, EntrySuffix) {
 				continue // mimeinfo.cache, intent.cache, mimeapps.list, *.directory…
 			}
 			path := filepath.Join(layer.Path, name)

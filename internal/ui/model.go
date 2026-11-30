@@ -227,6 +227,8 @@ type Model struct {
 	setNotes []string
 
 	// Async bookkeeping.
+	// claims is keyed by the CANONICAL type (see declares), so an entry that
+	// still spells text/xml is found when the row says application/xml.
 	claims  map[mime.Type][]string // type → live ids claiming it, consumer order
 	byID    map[string]*desktop.App
 	pending int
@@ -443,7 +445,10 @@ func (m *Model) buildIndexes() {
 			continue
 		}
 		for _, t := range a.Mimes {
-			n := mime.Normalize(t)
+			// The key is the canonical name, the same spelling declares()
+			// compares with, so an alias-spelled MimeType= lands on the row a
+			// consumer actually asks about.
+			n := m.canonical(t)
 			m.claims[n] = append(m.claims[n], a.ID)
 		}
 	}
@@ -626,7 +631,7 @@ func (m *Model) appsMatching(q string) []*desktop.App {
 	lq := strings.ToLower(q)
 	var out []*desktop.App
 	for _, a := range m.apps {
-		base := strings.TrimSuffix(strings.ToLower(a.ID), ".desktop")
+		base := strings.TrimSuffix(strings.ToLower(a.ID), desktop.EntrySuffix)
 		if strings.Contains(base, lq) || strings.EqualFold(base, lq) {
 			out = append(out, a)
 			continue
@@ -854,6 +859,33 @@ func (m *Model) buildDetail(t mime.Type) *Detail {
 	return d
 }
 
+// declares reports whether one installed app says it handles this type. It is
+// desktop.App.Claims plus the alias walk: both sides go through
+// mime.DB.Canonical, so an entry whose MimeType= still names text/xml is
+// credited with the now-canonical application/xml row, and one that names
+// video/x-matroska with video/matroska (the pair shared-mime-info aliases).
+// desktop.App.Claims stays the naive, database-free comparison it was —
+// internal/desktop must not need the MIME database — and every ui question of
+// "does this app declare this type" comes here instead.
+func (m *Model) declares(a *desktop.App, t mime.Type) bool {
+	want := m.canonical(t)
+	for _, name := range a.Mimes {
+		if m.canonical(name) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// canonical is the spelling this machine's database treats as current, nil-DB
+// safe (a zero-value Model in a test normalises and stops there).
+func (m *Model) canonical(t mime.Type) mime.Type {
+	if m.db == nil {
+		return mime.Normalize(t)
+	}
+	return m.db.Canonical(t)
+}
+
 // candidates lists EVERY installed app (F1: 176 of 208 declare no MimeType
 // at all), ordered: role hint → declares this type → everything else,
 // alphabetical inside each bucket, with the apps GLib would hide kept,
@@ -868,7 +900,7 @@ func (m *Model) candidates(t mime.Type) []Candidate {
 			Name:     a.Name,
 			Exec:     a.Argv0,
 			Source:   a.SourcePath,
-			Declares: a.Claims(t),
+			Declares: m.declares(a, t),
 		}
 		if c.Name == "" {
 			c.Name = a.ID
@@ -951,7 +983,7 @@ func (m *Model) implicit(t mime.Type) string {
 	if id, ok := m.view.Implicit[t]; ok {
 		return id
 	}
-	if ids := m.claims[mime.Normalize(t)]; len(ids) > 0 {
+	if ids := m.claims[m.canonical(t)]; len(ids) > 0 {
 		return ids[0]
 	}
 	return ""
@@ -961,7 +993,7 @@ func (m *Model) nameOf(id string) string {
 	if a, ok := m.byID[id]; ok && a.Name != "" {
 		return a.Name
 	}
-	return strings.TrimSuffix(id, ".desktop")
+	return strings.TrimSuffix(id, desktop.EntrySuffix)
 }
 
 func (m *Model) displayOf(t mime.Type) string { return string(m.displayType(t)) }
@@ -1273,7 +1305,7 @@ func (m *Model) hints() mimeapps.Hints {
 	mu := m // same goroutine; no lock by contract
 	return mimeapps.Hints{
 		ClaimedBy: func(t mime.Type) []string {
-			return mu.claims[mime.Normalize(t)]
+			return mu.claims[mu.canonical(t)]
 		},
 		ExecProblem: func(id string) string {
 			a, ok := mu.byID[id]

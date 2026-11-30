@@ -15,6 +15,7 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
+	"zen-def/internal/desktop"
 	"zen-def/internal/mime"
 )
 
@@ -301,7 +302,7 @@ func measureWidths(gtx layout.Context, ws []layout.Widget) []int {
 // m0 is the friendly form of a desktop id for a chip: no vendor prefix, no
 // ".desktop".
 func m0(id string) string {
-	s := strings.TrimSuffix(id, ".desktop")
+	s := strings.TrimSuffix(id, desktop.EntrySuffix)
 	if i := strings.LastIndex(s, "."); i >= 0 {
 		s = s[i+1:]
 	}

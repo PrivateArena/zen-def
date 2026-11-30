@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 
 	"zen-def/internal/mime"
@@ -143,7 +144,7 @@ func (v *View) absorb(d *Doc, owner Owner) {
 			// first and lower layers may only add ids that are not there yet.
 			got := v.Added[t]
 			for _, id := range ids {
-				if !containsString(got, id) {
+				if !slices.Contains(got, id) {
 					got = append(got, id)
 				}
 			}
@@ -192,13 +193,4 @@ func (v *View) Types() []mime.Type {
 func (v *View) ExplicitDefault(t mime.Type) (Value, bool) {
 	val, ok := v.Default[mime.Normalize(t)]
 	return val, ok
-}
-
-func containsString(hay []string, needle string) bool {
-	for _, h := range hay {
-		if h == needle {
-			return true
-		}
-	}
-	return false
 }

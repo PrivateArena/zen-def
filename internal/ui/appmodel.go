@@ -324,8 +324,8 @@ func (m *Model) CacheStaleReport() string {
 	} else {
 		more = fmt.Sprintf(" (%s)", strings.Join(toStrings(missing), ", "))
 	}
-	return fmt.Sprintf("%d declared MIME type(s) are missing from %s/mimeinfo.cache%s — a consumer will not offer those apps until the database is rebuilt (F19)",
-		n, m.userAppsDir(), more)
+	return fmt.Sprintf("%d declared MIME type(s) are missing from %s/%s%s — a consumer will not offer those apps until the database is rebuilt (F19)",
+		n, m.userAppsDir(), desktop.MimeCacheName, more)
 }
 
 // cacheTypeLines is how many `type=ids;` lines a rendered cache holds.
@@ -408,7 +408,7 @@ func (m *Model) cacheWrite(add map[string][]mime.Type, drop []string) (mimeapps.
 	if dir == "" {
 		return mimeapps.Write{}, fmt.Errorf("no user applications directory: there is no cache to write")
 	}
-	path := filepath.Join(dir, "mimeinfo.cache")
+	path := filepath.Join(dir, desktop.MimeCacheName)
 	priority := make([]string, 0, len(add))
 	for id := range add {
 		priority = append(priority, id)

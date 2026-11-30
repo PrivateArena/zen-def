@@ -165,13 +165,22 @@ func (p *Plan) Preview() string {
 // loaded, so the write target and its mode are known.
 var errNoDoc = fmt.Errorf("mimeapps: nil document")
 
-// checkTarget validates the pieces every planner needs.
-func checkTarget(d *Doc, t mime.Type) (mime.Type, error) {
+// checkDoc validates the pieces every planner needs from the document; the
+// type is checkTarget's business.
+func checkDoc(d *Doc) error {
 	if d == nil {
-		return "", errNoDoc
+		return errNoDoc
 	}
 	if d.Path == "" {
-		return "", fmt.Errorf("mimeapps: document has no path to write")
+		return fmt.Errorf("mimeapps: document has no path to write")
+	}
+	return nil
+}
+
+// checkTarget validates the pieces every planner needs.
+func checkTarget(d *Doc, t mime.Type) (mime.Type, error) {
+	if err := checkDoc(d); err != nil {
+		return "", err
 	}
 	n := mime.Normalize(t)
 	if n == "" || !strings.Contains(string(n), "/") {
@@ -182,74 +191,18 @@ func checkTarget(d *Doc, t mime.Type) (mime.Type, error) {
 
 // PlanSetDefault makes id the default for t.
 //
+// It IS PlanSetDefaults with one assignment, and it stays that way on purpose:
+// the no-op rule, the Op construction, the shadow patch and both warning
+// sentences are written once, in the plural. The single-type caller still reads
+// better than a one-element slice, so the wrapper is the API.
+//
 // With opts.AddAssoc the id also joins [Added Associations] at the front, and
 // the app it replaces stays in the list (F24). With opts.AlsoWriteShadow the
 // same line is patched into the session shadow too (D16) — refused when no
 // shadow wins, because then the checkbox would be a lie. A plan whose value is
 // already there produces zero writes (IsNoop).
 func PlanSetDefault(e xdg.Env, d *Doc, t mime.Type, id string, opts PlanOptions) (*Plan, error) {
-	n, err := checkTarget(d, t)
-	if err != nil {
-		return nil, err
-	}
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return nil, fmt.Errorf("mimeapps: no application id to set for %s", n)
-	}
-
-	p := &Plan{typ: n, env: e, hints: opts.Hints}
-
-	old, hadOld := d.Get(SectionDefaults, string(n))
-	clone := d.clone()
-	clone.Set(SectionDefaults, string(n), id)
-	oldAdded, _ := clone.Get(SectionAdded, string(n))
-	if opts.AddAssoc {
-		clone.AddToList(SectionAdded, string(n), id)
-	}
-
-	if !hadOld || !sameDefaultValue(old, id) {
-		p.Ops = append(p.Ops, Op{
-			Path: d.Path, Group: SectionDefaults, Key: string(n),
-			Old: old, New: id, Kind: OpSet,
-		})
-	}
-	if opts.AddAssoc {
-		newAdded, _ := clone.Get(SectionAdded, string(n))
-		if newAdded != oldAdded {
-			p.Ops = append(p.Ops, Op{
-				Path: d.Path, Group: SectionAdded, Key: string(n),
-				Old: oldAdded, New: newAdded, Kind: OpAddList,
-			})
-		}
-	}
-	p.addDocWrites(d, clone)
-	if opts.AlsoWriteShadow {
-		if err := p.addShadowWrite(e, d, []string{string(n)}, func(c *Doc) { planSetInto(c, n, id, opts.AddAssoc) }); err != nil {
-			return nil, err
-		}
-	}
-
-	// Warnings.
-	if hadOld {
-		if dropped := droppedIDs(old, id); len(dropped) > 0 {
-			p.Warnings = append(p.Warnings, Warning{
-				Code: WarnTruncatedList,
-				Msg: fmt.Sprintf("replacing the multi-value default %q of %s drops %s",
-					old, n, strings.Join(dropped, ", ")),
-			})
-		}
-	}
-	if opts.Hints.ExecProblem != nil {
-		if why := opts.Hints.ExecProblem(id); why != "" {
-			p.Warnings = append(p.Warnings, Warning{
-				Code:    WarnExecMissing,
-				Msg:     fmt.Sprintf("%s will not really open %s: %s. GLib ignores an entry whose program is unreachable and reports another app instead (F20).", id, n, why),
-				Fixable: true,
-			})
-		}
-	}
-	p.warnShadow(e, opts)
-	return p, nil
+	return PlanSetDefaults(e, d, []Assignment{{Type: t, ID: id}}, opts)
 }
 
 // Assignment is one "make this id the default for this type" pair.
@@ -264,13 +217,17 @@ type Assignment struct {
 // first change, because every Write carries the whole file — that is the same
 // class of bug as a competitor's "delete every unchecked type in the app's list"
 // (F23), so the module offers the combined form rather than letting the UI
-// compose it wrong.
+// compose it wrong. It is also the ONE body of the set policy: PlanSetDefault
+// calls it with one assignment.
 //
 // Plan.Type (and therefore Receipt.Explicit) describes the FIRST assignment;
 // Ops and Preview() list every line the plan touches.
 func PlanSetDefaults(e xdg.Env, d *Doc, items []Assignment, opts PlanOptions) (*Plan, error) {
 	if len(items) == 0 {
 		return nil, fmt.Errorf("mimeapps: nothing to plan")
+	}
+	if err := checkDoc(d); err != nil {
+		return nil, err
 	}
 	p := &Plan{env: e, hints: opts.Hints}
 	clone := d.clone()
@@ -301,25 +258,8 @@ func PlanSetDefaults(e xdg.Env, d *Doc, items []Assignment, opts PlanOptions) (*
 		if opts.AddAssoc && newAdded != oldAdded {
 			p.Ops = append(p.Ops, Op{Path: d.Path, Group: SectionAdded, Key: string(n), Old: oldAdded, New: newAdded, Kind: OpAddList})
 		}
-		if hadOld {
-			if dropped := droppedIDs(old, id); len(dropped) > 0 {
-				p.Warnings = append(p.Warnings, Warning{
-					Code: WarnTruncatedList,
-					Msg:  fmt.Sprintf("replacing the multi-value default %q of %s drops %s", old, n, strings.Join(dropped, ", ")),
-				})
-			}
-		}
-		if opts.Hints.ExecProblem != nil && !seenID[id] {
-			seenID[id] = true
-			if why := opts.Hints.ExecProblem(id); why != "" {
-				p.Warnings = append(p.Warnings, Warning{
-					Code: WarnExecMissing,
-					Msg: fmt.Sprintf("%s will not really open %s: %s. GLib ignores an entry whose program is unreachable and reports another app instead (F20).",
-						id, n, why),
-					Fixable: true,
-				})
-			}
-		}
+		warnTruncation(p, n, id, old, hadOld)
+		warnDeadExec(p, opts, seenID, id, n)
 	}
 	p.addDocWrites(d, clone)
 	if opts.AlsoWriteShadow {
@@ -338,6 +278,42 @@ func PlanSetDefaults(e xdg.Env, d *Doc, items []Assignment, opts PlanOptions) (*
 	}
 	p.warnShadow(e, opts)
 	return p, nil
+}
+
+// warnTruncation is F23's sentence, written once: replacing a multi-value
+// default with one id drops the others, and the user hears which.
+func warnTruncation(p *Plan, n mime.Type, id, old string, hadOld bool) {
+	if !hadOld {
+		return
+	}
+	dropped := droppedIDs(old, id)
+	if len(dropped) == 0 {
+		return
+	}
+	p.Warnings = append(p.Warnings, Warning{
+		Code: WarnTruncatedList,
+		Msg:  fmt.Sprintf("replacing the multi-value default %q of %s drops %s", old, n, strings.Join(dropped, ", ")),
+	})
+}
+
+// warnDeadExec is F20's sentence, written once: the app we are making the
+// default has an Exec this tool cannot reach. seen names the ids the plan has
+// already warned about, so one dead app set for five types is one warning.
+func warnDeadExec(p *Plan, opts PlanOptions, seen map[string]bool, id string, n mime.Type) {
+	if opts.Hints.ExecProblem == nil || seen[id] {
+		return
+	}
+	seen[id] = true
+	why := opts.Hints.ExecProblem(id)
+	if why == "" {
+		return
+	}
+	p.Warnings = append(p.Warnings, Warning{
+		Code: WarnExecMissing,
+		Msg: fmt.Sprintf("%s will not really open %s: %s. GLib ignores an entry whose program is unreachable and reports another app instead (F20).",
+			id, n, why),
+		Fixable: true,
+	})
 }
 
 // PlanUnsetDefault deletes the key from the document's [Default Applications].

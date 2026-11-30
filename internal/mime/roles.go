@@ -64,6 +64,12 @@ type RoleDef struct {
 	// Xfce names the Xfce helpers.rc category this role answers (F11 knows
 	// "WebBrowser" and "MailReader"); "" = Xfce has no key for it.
 	Xfce string
+	// Headline is the type the receipt speaks about when the whole bundle is
+	// written at once — the one a person means by the task, which is not always
+	// the first one the row lists (the browser row leads with http because that
+	// is the older handler, but "my browser" is asked about https). "" = the
+	// first type of the row that the selection actually contains.
+	Headline Type
 	// Disabled keeps the row's types in RoleOf (a role is a fact about the
 	// type) and drops the row from the strip and the wizard's checkbox list.
 	Disabled bool
@@ -102,6 +108,9 @@ func DefaultRoles() []RoleDef {
 			Guess: []string{"firefox", "chrome", "chromium", "brave", "edge", "opera", "vivaldi", "browser"},
 			URLs:  true,
 			Xfce:  "WebBrowser",
+			// https, not the row's first type: the bundle is written in one
+			// click and the receipt answers about the scheme people mean.
+			Headline: SchemePrefix + "https",
 		},
 		{
 			Role: RoleMailReader, Label: "Mail",
@@ -259,6 +268,7 @@ func NewRoleTable(defs []RoleDef) (*RoleTable, []string) {
 		if len(d.Categories) == 0 && d.Category != "" {
 			d.Categories = []string{d.Category}
 		}
+		d.Headline = Normalize(d.Headline)
 		// One pass over the bundle for the inverse table, so the notes name the
 		// row that actually lost the type.
 		for _, ty := range d.Types {
@@ -278,6 +288,10 @@ func NewRoleTable(defs []RoleDef) (*RoleTable, []string) {
 			t.claim(ty, d.Role)
 		}
 		d.Types = kept
+		if d.Headline != "" && !bundleHas(d.Types, d.Headline) {
+			notes = append(notes, fmt.Sprintf("roles: %q headlines %s, which is not part of its bundle, so the row headlines with its first type", d.Role, d.Headline))
+			d.Headline = ""
+		}
 		if len(d.Types) == 0 {
 			notes = append(notes, fmt.Sprintf("roles: every type of %q belongs to a row listed before it, so %q loses its button", d.Role, d.Role))
 			continue
@@ -412,4 +426,66 @@ func (t *RoleTable) WantsAny(types []Type) bool {
 		}
 	}
 	return false
+}
+
+// bundleHas is the bundle's own "is this type listed" question, answered on
+// normalised names.
+func bundleHas(types []Type, want Type) bool {
+	w := Normalize(want)
+	for _, t := range types {
+		if t == w {
+			return true
+		}
+	}
+	return false
+}
+
+// Headline is the type a receipt, a plan or a status line should speak about for
+// this selection — the answer the Common-tasks table gives, so a bundle defined
+// in the settings file is described exactly like a shipped one and a new row
+// needs no code here.
+//
+// The rule, in the table's own order:
+//
+//   - the first selected type that belongs to a row decides the row (a selection
+//     is a bundle of one task more often than not, and the selection order is
+//     what the caller means first);
+//   - that row answers with its Headline when the selection contains it — which
+//     is how the browser bundle, listed http first, still headlines
+//     x-scheme-handler/https;
+//   - otherwise with the first of the row's own types the selection contains,
+//     in the row's assignment order;
+//   - and if no selected type belongs to any row, the first selected type.
+//
+// "" is the answer for an empty selection: the caller then names no type, which
+// is what Plan.Type and the receipt already read as "verify nothing".
+func (t *RoleTable) Headline(types []Type) Type {
+	first := Type("")
+	for _, ty := range types {
+		n := Normalize(ty)
+		if n == "" {
+			continue
+		}
+		if first == "" {
+			first = n
+		}
+		r, ok := t.byType[n]
+		if !ok {
+			continue
+		}
+		d, has := t.Def(r)
+		if !has {
+			continue
+		}
+		if d.Headline != "" && bundleHas(types, d.Headline) {
+			return d.Headline
+		}
+		for _, cand := range d.Types {
+			if bundleHas(types, cand) {
+				return cand
+			}
+		}
+		return n
+	}
+	return first
 }

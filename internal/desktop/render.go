@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -28,11 +29,31 @@ import (
 // would otherwise let through ("...desktop").
 var desktopIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]+\.desktop$`)
 
+// IsID is the module's ONE answer to "is this a valid .desktop id?" — the
+// strict WRITING rule, shared by RenderEntry, RenderXfceHelper and the wizard:
+// the spec's [A-Za-z0-9._-]+.desktop, no path separator, and a stem that is
+// more than dots. internal/mimeapps' tolerant matcher (document.go
+// looksLikeID) is the read-side question about values already in a registry and
+// must not be used to decide what to write.
+func IsID(s string) bool {
+	if s == "" || strings.ContainsAny(s, `/\`) {
+		return false
+	}
+	if !desktopIDRe.MatchString(s) {
+		return false
+	}
+	return strings.Trim(strings.TrimSuffix(s, EntrySuffix), ".") != ""
+}
+
 // validateID rejects ids that must never become a file name: empty, "../evil.desktop"
-// (any path separator), spaces, or a stem made only of dots.
+// (any path separator), spaces, or a stem made only of dots. It is IsID with
+// an error word for each way a string can fail.
 func validateID(id string) error {
 	if id == "" {
 		return errors.New("desktop id is empty")
+	}
+	if IsID(id) {
+		return nil
 	}
 	if strings.ContainsAny(id, `/\`) {
 		return fmt.Errorf("desktop id %q contains a path separator", id)
@@ -40,11 +61,7 @@ func validateID(id string) error {
 	if !desktopIDRe.MatchString(id) {
 		return fmt.Errorf("desktop id %q does not match [A-Za-z0-9._-]+.desktop", id)
 	}
-	stem := strings.TrimSuffix(id, ".desktop")
-	if strings.Trim(stem, ".") == "" {
-		return fmt.Errorf("desktop id %q has no name besides dots", id)
-	}
-	return nil
+	return fmt.Errorf("desktop id %q has no name besides dots", id)
 }
 
 // --- string escaping -------------------------------------------------------
@@ -164,16 +181,23 @@ func BuildExec(binary string, args string) string {
 // separators, no dots-only stem) so a wizard name can never escape its
 // applications directory.
 //
-// Key order (documented and stable, §6 step 4b):
+// Key order (documented and stable, §6 step 4b) is KeyOrder(), i.e. the Order
+// column of specKeys (keys.go) — this file does not keep its own list:
 //
 //	[Desktop Entry]
 //	Type, Name(+locale variants), GenericName(+variants), Comment(+variants),
 //	Icon, Exec, TryExec, Path, StartupNotify, Terminal, NoDisplay, Hidden,
 //	MimeType, Categories, Keywords,
 //	then every remaining key of Entry.Keys sorted byte-wise (X- vendor keys,
-//	NotShowIn, Actions, Version, …), then locale variants of other keys;
+//	NotShowIn, Actions, Version, StartupWMClass, …), then locale variants of
+//	other keys;
 //	then every Entry.Extra group in file order, separated by a blank line
 //	and written verbatim (phase 4c, F35).
+//
+// An ordered key that no case in the emission loop claims (TryExec, Path,
+// StartupNotify, and anything a future row adds) falls through to "emit it when
+// the source had it, never invent it" — which is §5.3's rule for exactly those
+// three keys.
 //
 // Emission rules:
 //
@@ -186,7 +210,8 @@ func BuildExec(binary string, args string) string {
 //   - MimeType= and Categories= are re-terminated ("a;b;c;") and MimeType is
 //     normalised (lowercase) — the spec's canonical list form;
 //   - Terminal/NoDisplay/Hidden appear only when true or when the source had
-//     them; TryExec and StartupNotify only when the source had them (§5.3);
+//     them; every other untracked key (TryExec, Path, StartupNotify, …) only
+//     when the source had it (§5.3);
 //   - string and locale values are re-escaped (\s \n \t \r \\), Exec is
 //     re-quoted per renderExec; extra-group values are written verbatim (the
 //     parser stored them already escaped — escaping again would double every
@@ -263,16 +288,6 @@ func RenderEntry(e Entry) ([]byte, error) {
 		emitRaw(key, fmt.Sprintf("%t", v))
 	}
 
-	// 1. Type — from the source, or the spec default for a fresh entry.
-	if v, ok := e.Keys["Type"]; ok {
-		emitStr("Type", v)
-	} else if fresh {
-		t := e.Type
-		if t == "" {
-			t = "Application"
-		}
-		emitStr("Type", t)
-	}
 	// emitListVariants writes the ';'-list locale variants of a base key
 	// (Keywords[de], …) verbatim — lists are never string-escaped.
 	emitListVariants := func(base string) {
@@ -283,39 +298,68 @@ func RenderEntry(e Entry) ([]byte, error) {
 		}
 	}
 
-	// 2. The display keys with their locale variants.
-	emitLocale("Name", e.Name)
-	emitLocale("GenericName", e.GenericName)
-	emitLocale("Comment", e.Comment)
-	// 3. Launch: Icon raw (theme name or absolute path, F13), Exec re-quoted.
-	if v, ok := sourceOr("Icon", e.Icon); ok {
-		emitStr("Icon", v)
-	}
-	if v, ok := sourceOr("Exec", e.Exec); ok {
-		emitStr("Exec", renderExec(v))
-	}
-	// 4. Keys the source had and we never invent: TryExec, Path, StartupNotify
-	// (§5.3: "omitted unless the source entry had them").
-	for _, k := range []string{"TryExec", "Path", "StartupNotify"} {
-		if v, ok := e.Keys[k]; ok {
+	// 1..6. The leading block, in the key table's order (KeyOrder). The switch
+	// says HOW one key is written — which struct field backs it, whether its
+	// locale variants ride along; WHERE it goes is specKeys' business alone.
+	for _, k := range KeyOrder() {
+		switch k {
+		case "Type":
+			// From the source, or the spec default for a fresh entry.
+			if v, ok := e.Keys[k]; ok {
+				emitStr(k, v)
+			} else if fresh {
+				t := e.Type
+				if t == "" {
+					t = TypeApplication
+				}
+				emitStr(k, t)
+			}
+		case "Name":
+			emitLocale(k, e.Name)
+		case "GenericName":
+			emitLocale(k, e.GenericName)
+		case "Comment":
+			emitLocale(k, e.Comment)
+		case "Icon":
+			// Icon is raw: theme name or absolute path (F13).
+			if v, ok := sourceOr(k, e.Icon); ok {
+				emitStr(k, v)
+			}
+		case "Exec":
+			if v, ok := sourceOr(k, e.Exec); ok {
+				emitStr(k, renderExec(v))
+			}
+		case "Terminal":
+			emitBool(k, e.Terminal)
+		case "NoDisplay":
+			emitBool(k, e.NoDisplay)
+		case "Hidden":
+			emitBool(k, e.Hidden)
+		case "MimeType":
+			emitList(k, mimeList(e.Mimes))
+			emitListVariants(k)
+		case "Categories":
+			emitList(k, e.Categories)
+			emitListVariants(k)
+		case "Keywords":
+			emitList(k, e.Keywords)
+			emitListVariants(k)
+		default:
+			// An ordered key with no field of its own (TryExec, Path,
+			// StartupNotify): only when the source had it (§5.3), a boolean
+			// verbatim (it is already "true"/"false" as parsed), anything else
+			// with the string escapes.
+			v, ok := e.Keys[k]
+			if !ok {
+				continue
+			}
 			if kindOf(k) == vBool {
-				emitRaw(k, v) // untracked boolean: verbatim, it is already "true"/"false"
+				emitRaw(k, v)
 			} else {
 				emitStr(k, v)
 			}
 		}
 	}
-	// 5. The three tracked booleans.
-	emitBool("Terminal", e.Terminal)
-	emitBool("NoDisplay", e.NoDisplay)
-	emitBool("Hidden", e.Hidden)
-	// 6. The canonical lists, each followed by its locale variants.
-	emitList("MimeType", mimeList(e.Mimes))
-	emitListVariants("MimeType")
-	emitList("Categories", e.Categories)
-	emitListVariants("Categories")
-	emitList("Keywords", e.Keywords)
-	emitListVariants("Keywords")
 	// 7. Everything else the source had, byte-sorted, typed per kindOf.
 	rest := make([]string, 0, len(e.Keys))
 	for k := range e.Keys {
@@ -400,7 +444,7 @@ func SuggestID(binary string) string {
 	if stem == "" {
 		stem = "application"
 	}
-	return stem + ".desktop"
+	return stem + EntrySuffix
 }
 
 // SuggestIDIn is SuggestID with collision handling (plan §5.3's example:
@@ -412,7 +456,7 @@ func SuggestIDIn(binary string, taken map[string]bool) string {
 	if !taken[base] {
 		return base
 	}
-	stem := strings.TrimSuffix(base, ".desktop")
+	stem := strings.TrimSuffix(base, EntrySuffix)
 	for _, cand := range append([]string{stem + "-portable.desktop"}, numbered(stem)...) {
 		if !taken[cand] && validateID(cand) == nil {
 			return cand
@@ -457,6 +501,12 @@ func idStem(binary string) string {
 
 // --- mimeinfo.cache ----------------------------------------------------------
 
+// MimeCacheName is the file update-desktop-database writes next to the
+// entries, and the one name zen-def has to agree with the tools about. It is
+// built in two places (the cache reader here and the ui's cache write), so it
+// is spelled once.
+const MimeCacheName = "mimeinfo.cache"
+
 // mimeCacheHeader is the exact first line of every mimeinfo.cache the tools
 // write (verified against the real update-desktop-database, F10).
 const mimeCacheHeader = "[MIME Cache]\n"
@@ -478,7 +528,7 @@ func dirMIMETypes(e xdg.Env, dir string) (map[string][]string, error) {
 	byType := map[string][]string{}
 	for _, de := range des {
 		name := de.Name()
-		if !strings.HasSuffix(name, ".desktop") || de.IsDir() {
+		if !strings.HasSuffix(name, EntrySuffix) || de.IsDir() {
 			continue // mimeinfo.cache, intent.cache, directories, …
 		}
 		if !regularEntryFile(de, filepath.Join(dir, name)) {
@@ -491,21 +541,12 @@ func dirMIMETypes(e xdg.Env, dir string) (map[string][]string, error) {
 		for _, t := range en.Mimes {
 			key := string(t)
 			list := byType[key]
-			if !listHas(list, name) {
+			if !slices.Contains(list, name) {
 				byType[key] = append(list, name)
 			}
 		}
 	}
 	return byType, nil
-}
-
-func listHas(hay []string, needle string) bool {
-	for _, h := range hay {
-		if h == needle {
-			return true
-		}
-	}
-	return false
 }
 
 // removeID drops one id from a list, keeping the order of the rest.
@@ -581,7 +622,7 @@ func renderCache(e xdg.Env, dir string, priority []string, add map[string][]mime
 	for id, types := range add {
 		for _, t := range types {
 			key := string(mime.Normalize(t))
-			if key == "" || listHas(byType[key], id) {
+			if key == "" || slices.Contains(byType[key], id) {
 				continue
 			}
 			byType[key] = insertSorted(byType[key], id)
@@ -650,7 +691,7 @@ func CacheStale(e xdg.Env, dir string) (missing []mime.Type, ok bool) {
 		return nil, false // an unreadable directory gets no button, no error
 	}
 	cached := map[string]bool{}
-	data, err := os.ReadFile(filepath.Join(dir, "mimeinfo.cache"))
+	data, err := os.ReadFile(filepath.Join(dir, MimeCacheName))
 	if err != nil {
 		// No cache at all: every declared type is invisible to GLib (F19).
 		for t := range byType {
@@ -679,6 +720,41 @@ func CacheStale(e xdg.Env, dir string) (missing []mime.Type, ok bool) {
 
 // --- Xfce helper -------------------------------------------------------------
 
+// xfceHelperPrefix is what xdg-settings calls a helper the user made: the key
+// in helpers.rc, the file name and the entry's Name= all start with it, so it
+// is spelled once, here.
+const xfceHelperPrefix = "custom-"
+
+// XfceHelperName is the helper id and helpers.rc value for one Xfce category:
+// "WebBrowser" → "custom-WebBrowser". The ui writes it into helpers.rc and the
+// renderer writes it into the file's own Name=, so the two cannot disagree.
+func XfceHelperName(category string) string { return xfceHelperPrefix + category }
+
+// xfceHelperKeys is the whole key list of an Xfce helper file, in the order the
+// reference bytes (testdata/reference-xfce-helper.desktop) have them. Render-
+// XfceHelper emits the file by walking this table, so adding a key is one row
+// and not a hunt through twelve WriteString calls.
+var xfceHelperKeys = []string{
+	"NoDisplay",
+	"Version",
+	"Encoding", // deprecated, but xdg-settings writes it; byte-match
+	"Type",
+	"X-XFCE-Category",
+	"X-XFCE-CommandsWithParameter",
+	"Icon",
+	"Name",
+	"X-XFCE-Commands",
+}
+
+// xfceHelperFixed is the part of the helper that never depends on the app: the
+// unregistered Type F11 documents included.
+var xfceHelperFixed = map[string]string{
+	"NoDisplay": "true",
+	"Version":   "1.0",
+	"Encoding":  "UTF-8",
+	"Type":      "X-XFCE-Helper",
+}
+
 // RenderXfceHelper produces the bytes of one Xfce helper .desktop file — the
 // pure-Go equivalent of what "xdg-settings set default-web-browser" leaves
 // behind (F11; byte reference: testdata/reference-xfce-helper.desktop).
@@ -701,16 +777,26 @@ func RenderXfceHelper(e xdg.Env, category, id, execWithParam, execPlain, icon, n
 		return nil, fmt.Errorf("xfce helper category %q is not a key-shaped token", category)
 	}
 	var b bytes.Buffer
+	values := map[string]string{
+		// Both X-XFCE keys name the SAME command, which is the path the
+		// entry's Exec runs.
+		"X-XFCE-Category":              category,
+		"X-XFCE-CommandsWithParameter": xfceCommand(execWithParam),
+		"Icon":                         escapeDesktopString(icon),
+		"Name":                         escapeDesktopString(name),
+		"X-XFCE-Commands":              renderExec(execPlain),
+	}
 	b.WriteString("[Desktop Entry]\n")
-	b.WriteString("NoDisplay=true\n")
-	b.WriteString("Version=1.0\n")
-	b.WriteString("Encoding=UTF-8\n")     // deprecated, but xdg-settings writes it; byte-match
-	b.WriteString("Type=X-XFCE-Helper\n") // the unregistered Type F11 documents
-	b.WriteString("X-XFCE-Category=" + category + "\n")
-	b.WriteString("X-XFCE-CommandsWithParameter=" + xfceCommand(execWithParam) + "\n")
-	b.WriteString("Icon=" + escapeDesktopString(icon) + "\n")
-	b.WriteString("Name=" + escapeDesktopString(name) + "\n")
-	b.WriteString("X-XFCE-Commands=" + renderExec(execPlain) + "\n")
+	for _, k := range xfceHelperKeys {
+		v, ok := values[k]
+		if !ok {
+			v = xfceHelperFixed[k]
+		}
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(v)
+		b.WriteByte('\n')
+	}
 	b.WriteString("\n") // the reference file ends with one blank line; byte-match
 	return b.Bytes(), nil
 }

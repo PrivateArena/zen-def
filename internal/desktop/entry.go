@@ -11,6 +11,15 @@ import (
 	"zen-def/internal/xdg"
 )
 
+// EntrySuffix is the extension every desktop id ends with, and the one thing
+// that makes a file name a desktop id at all (spec: "[A-Za-z0-9._-]+.desktop").
+// The literal belongs here, not in the seven call sites that used to spell it.
+const EntrySuffix = ".desktop"
+
+// TypeApplication is the spec's default Type= value, which readEntry assumes
+// and RenderEntry writes for a fresh entry.
+const TypeApplication = "Application"
+
 // ExecState is the reachability verdict for an entry's Exec target
 // (plan F20: GLib silently discards an app whose binary is missing; we
 // classify it and say so instead of making the entry vanish).
@@ -145,7 +154,8 @@ func ReadEntryIn(e xdg.Env, path string) (Entry, error) {
 }
 
 // valueKind is the per-key value type from the freedesktop desktop-entry
-// spec; it decides which unescaping applies: string and locale values eat
+// spec, one row of specKeys (keys.go); it decides which unescaping applies:
+// string and locale values eat
 // "\s \n \t \r \\"; lists and numbers do not (a trailing "\\" in a
 // MimeType= list is data, not an escape).
 type valueKind uint8
@@ -158,38 +168,9 @@ const (
 	vNumeric
 )
 
-// specKinds types the standard keys; unknown and X- keys are strings (the
-// spec's rule for vendored keys).
-var specKinds = map[string]valueKind{
-	"Name":              vLocale,
-	"GenericName":       vLocale,
-	"Comment":           vLocale,
-	"Keywords":          vList,
-	"Exec":              vString,
-	"Icon":              vString,
-	"Path":              vString,
-	"Actions":           vString,
-	"Terminal":          vBool,
-	"NoDisplay":         vBool,
-	"Hidden":            vBool,
-	"StartupNotify":     vBool,
-	"Categories":        vList,
-	"MimeType":          vList,
-	"NotShowIn":         vList,
-	"OnlyShowIn":        vList,
-	"Implements":        vList,
-	"Version":           vNumeric,
-	"InitialPreference": vNumeric,
-	"MaxWidth":          vNumeric, // KDE extensions, numeric in practice
-	"Opacity":           vNumeric,
-}
-
-func kindOf(key string) valueKind {
-	if k, ok := specKinds[key]; ok {
-		return k
-	}
-	return vString
-}
+// The value KIND of every standard key lives in specKeys (keys.go), which the
+// parser, the renderer and the entry editor all read from; kindOf is its
+// lookup. Unknown and X- keys are strings, the spec's rule for vendored keys.
 
 // longLineWarn is the line length above which readEntry records a Problem: the
 // 1 MiB the bufio.Scanner this parser used to carry, whose only effect was to
@@ -224,7 +205,7 @@ func readEntry(e xdg.Env, path string) (Entry, error) {
 	en := Entry{
 		ID:         baseName(path),
 		SourcePath: path,
-		Type:       "Application", // spec default (plan §5.3)
+		Type:       TypeApplication, // spec default (plan §5.3)
 		Keys:       map[string]string{},
 		Localized:  map[string][]string{},
 	}
@@ -336,6 +317,9 @@ func readEntry(e xdg.Env, path string) (Entry, error) {
 			en.Localized[base] = append(en.Localized[base], key)
 		}
 
+		// The struct fields an entry carries are the one fact this switch owns:
+		// the KIND of every key is specKeys' business (keys.go) and the editor's
+		// field set is desktop.EditedKeys(), so neither is repeated here.
 		switch key {
 		case "Type":
 			en.Type = strings.TrimSpace(value)
