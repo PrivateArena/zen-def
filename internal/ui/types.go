@@ -3,6 +3,7 @@ package ui
 import (
 	"image"
 	"image/color"
+	"strconv"
 	"strings"
 
 	"gioui.org/layout"
@@ -43,11 +44,18 @@ type typesTab struct {
 	clear   widget.Clickable
 
 	roleClicks map[roleKey]*widget.Clickable
+	// stripSig and stripWidths cache the measure pass of the Common-tasks panel:
+	// a second shaping of every button label, worth doing only when the text of a
+	// button or the zoom changed. A repaint of an unchanged panel — the frame that
+	// an animation or a hover causes — must not re-shape twelve labels.
+	stripSig    string
+	stripWidths []int
 }
 
-// roleKey keys the strip's click areas; a map keeps them stable across a
-// re-sort of the list rather than shifting with the index.
-type roleKey struct{ n int }
+// roleKey keys the strip's click areas by ROLE, which is what the settings file
+// can re-order and extend; an index would hand a click to the wrong button the
+// moment a row moved.
+type roleKey struct{ r mime.Role }
 
 const (
 	iconRow     = 20 // dp, the row icon
@@ -114,51 +122,70 @@ func (t *typesTab) handleEvents(gtx layout.Context, m *Model) {
 	if t.clear.Clicked(gtx) {
 		m.ClearRole()
 	}
-	for i, r := range roleOrder {
-		c := t.roleClick(r, i)
+	for _, e := range m.Roles() {
+		c := t.roleClick(e.Role)
 		if c.Clicked(gtx) {
-			m.ChooseRole(r)
+			m.ChooseRole(e.Role)
 		}
 	}
 }
 
-// roleOrder is the strip's order: the plan §5.2 table's rows.
-var roleOrder = []mime.Role{
-	mime.RoleWebBrowser, mime.RoleMailReader, mime.RoleTextEditor, mime.RoleImages,
-	mime.RolePDF, mime.RoleVideo, mime.RoleFiles, mime.RoleTerminal,
-}
-
-// roleStrip is the Common-tasks row at the very top of the tab (§5.5): eight
-// buttons, each of which turns the assign into a one-preview bundle.
+// roleStrip is the Common-tasks panel at the very top of the tab (§5.5): one
+// button per row of the Model's role table, each of which turns the assign into
+// a one-preview bundle. The buttons FLOW: the table is twelve rows deep and
+// grows with the settings file, so a single horizontal line would either scroll
+// or be clipped, and a button you cannot see is a task nobody sets.
 func (t *typesTab) roleStrip(gtx layout.Context, th *material.Theme, m *Model) layout.Dimensions {
 	roles := m.Roles()
 	if len(roles) == 0 {
 		return layout.Dimensions{}
 	}
-	ws := make([]layout.Widget, 0, len(roles)+1)
-	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
+	// Two lists of the same buttons: the plain chip, measured once so the panel
+	// knows where a row ends, and the clickable one that gets painted. The
+	// measurement never runs a Clickable, because laying a widget out is also how
+	// Gio reads its events, and a measured click would be a click nobody made.
+	visual := make([]layout.Widget, 0, len(roles))
+	for _, r := range roles {
+		r := r
+		visual = append(visual, func(gtx layout.Context) layout.Dimensions {
+			return t.roleChip(gtx, th, r, r.Active)
+		})
+	}
+	widths := t.stripWidths
+	if sig := stripSignature(roles, gtx.Metric); sig != t.stripSig || len(widths) != len(roles) {
+		widths = measureWidths(gtx, visual)
+		t.stripSig, t.stripWidths = sig, widths
+	}
+	var chips []layout.Widget
+	for i, r := range roles {
+		i, r := i, r
+		// No click is read here: handleEvents already polled this frame's events
+		// before anything was laid out, so reading again would race for the press.
+		chips = append(chips, func(gtx layout.Context) layout.Dimensions {
+			return t.roleClick(r.Role).Layout(gtx, visual[i])
+		})
+	}
+	caption := func(gtx layout.Context) layout.Dimensions {
 		l := material.Caption(th, "Common tasks")
 		l.TextSize = unit.Sp(9)
 		l.Color = t.pal.faded(0.5)
 		return layout.UniformInset(unit.Dp(4)).Layout(gtx, l.Layout)
-	})
-	for i, r := range roles {
-		i, r := i, r
-		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-			c := t.roleClick(r.Role, i)
-			clicked := c.Clicked(gtx)
-			dims := c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return t.roleChip(gtx, th, r, r.Active)
-			})
-			if clicked {
-				m.ChooseRole(r.Role)
-			}
-			return dims
-		})
 	}
 	return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		rows := flowRows(widths, gtx.Constraints.Max.X)
+		cs := []layout.FlexChild{layout.Rigid(caption)}
+		for _, row := range rows {
+			row := row
+			cs = append(cs, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				ws := make([]layout.Widget, 0, len(row))
+				for _, i := range row {
+					ws = append(ws, chips[i])
+				}
+				return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, flexChildren(ws)...)
+			}))
+		}
 		macro := op.Record(gtx.Ops)
-		dims := layout.Flex{Axis: layout.Horizontal}.Layout(gtx, flexChildren(ws)...)
+		dims := layout.Flex{Axis: layout.Vertical}.Layout(gtx, cs...)
 		call := macro.Stop()
 		paintRect(gtx, dims.Size, mix(th.Palette.Bg, th.Palette.Fg, 0.04))
 		call.Add(gtx.Ops)
@@ -195,8 +222,10 @@ func (t *typesTab) roleChip(gtx layout.Context, th *material.Theme, r RoleEntry,
 					sub = m0(sub)
 				case active:
 					sub = "click to clear"
+				case r.Partial:
+					sub = "mixed"
 				default:
-					sub = "not set as a whole"
+					sub = "not set"
 				}
 				return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -223,6 +252,52 @@ func (t *typesTab) roleChip(gtx layout.Context, th *material.Theme, r RoleEntry,
 		})
 }
 
+// stripSignature names the state the measured widths belong to: the buttons,
+// their text (label, the app under it, and which caption the sub line prints)
+// and the two device ratios that turn a font size into pixels.
+func stripSignature(roles []RoleEntry, met unit.Metric) string {
+	var b strings.Builder
+	b.WriteString(strconv.FormatFloat(float64(met.PxPerDp), 'g', -1, 32))
+	b.WriteByte('/')
+	b.WriteString(strconv.FormatFloat(float64(met.PxPerSp), 'g', -1, 32))
+	for _, r := range roles {
+		b.WriteByte(';')
+		b.WriteString(r.Label)
+		b.WriteByte(0)
+		b.WriteString(r.Current)
+		b.WriteString(itoa(len(r.Types)))
+		b.WriteByte(boolByte(r.Partial))
+		b.WriteByte(boolByte(r.Active))
+	}
+	return b.String()
+}
+
+func boolByte(b bool) byte {
+	if b {
+		return '1'
+	}
+	return '0'
+}
+
+// measureWidths lays every widget out once at unlimited width into a throwaway
+// Ops and returns the natural widths. Gio has no Measure, so the layout is run
+// and its paint discarded; that is only legal for a widget made of text in a
+// box, with no click area and no state of its own — which is why the strip
+// measures its chips before it wraps them in a Clickable (see roleStrip).
+func measureWidths(gtx layout.Context, ws []layout.Widget) []int {
+	out := make([]int, len(ws))
+	for i, w := range ws {
+		sub := gtx
+		sub.Ops = new(op.Ops)
+		// Width unbounded so nothing wraps while being measured; the height of
+		// the chip is its own business.
+		sub.Constraints.Max.X = 1 << 20
+		sub.Constraints.Min = image.Point{}
+		out[i] = w(sub).Size.X
+	}
+	return out
+}
+
 // m0 is the friendly form of a desktop id for a chip: no vendor prefix, no
 // ".desktop".
 func m0(id string) string {
@@ -234,11 +309,11 @@ func m0(id string) string {
 }
 
 // roleClick returns (creating on demand) the click area of one role button.
-func (t *typesTab) roleClick(r mime.Role, i int) *widget.Clickable {
+func (t *typesTab) roleClick(r mime.Role) *widget.Clickable {
 	if t.roleClicks == nil {
 		t.roleClicks = map[roleKey]*widget.Clickable{}
 	}
-	k := roleKey{i}
+	k := roleKey{r}
 	c, ok := t.roleClicks[k]
 	if !ok {
 		c = &widget.Clickable{}

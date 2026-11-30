@@ -440,27 +440,25 @@ type RoleEntry struct {
 	Label string
 	Types []mime.Type
 	// Current is the app that is already the default for EVERY type of the
-	// role ("" when the role is not fully covered), so the strip can show it.
+	// role ("" when they disagree or one is unset), so the strip can show it.
 	Current string
+	// Partial says some of the bundle has a default even though no single app
+	// has all of it — the difference between "Mixed" and "not set", which is
+	// the answer a user wants before clicking.
+	Partial bool
 	Active  bool
-	// Headline is what the button prints: the role name plus its app.
-	Headline string
 }
 
-// rolesList is the strip's content: the eight roles of mime.Role in the plan's
-// table order, each labelled with the app that already covers it.
+// rolesList is the strip's content: every row of the Model's role table that
+// the settings file did not disable, in the table's order (mime.RoleTable rows
+// in, buttons out — the strip has no opinion of its own about what a role is
+// called or in which order it appears).
 func (m *Model) rolesList() []RoleEntry {
-	out := make([]RoleEntry, 0, 8)
-	for _, r := range []mime.Role{
-		mime.RoleWebBrowser, mime.RoleMailReader, mime.RoleTextEditor,
-		mime.RoleImages, mime.RolePDF, mime.RoleVideo, mime.RoleFiles, mime.RoleTerminal,
-	} {
-		e := RoleEntry{Role: r, Label: roleLabels[r], Types: mime.RoleTypes(r), Active: m.roleIs(r)}
-		e.Current = m.roleCurrent(r)
-		e.Headline = e.Label
-		if e.Current != "" {
-			e.Headline = e.Label + "\n" + m.nameOf(e.Current)
-		}
+	rows := m.roleTable().Rows()
+	out := make([]RoleEntry, 0, len(rows))
+	for _, d := range rows {
+		e := RoleEntry{Role: d.Role, Label: d.Label, Types: d.Types, Active: m.roleIs(d.Role)}
+		e.Current, e.Partial = m.roleCoverage(d.Role)
 		out = append(out, e)
 	}
 	return out
@@ -469,34 +467,28 @@ func (m *Model) rolesList() []RoleEntry {
 // Roles is the strip's data.
 func (m *Model) Roles() []RoleEntry { return m.rolesList() }
 
-// roleLabels is the human name of each role (English only, Q4).
-var roleLabels = map[mime.Role]string{
-	mime.RoleWebBrowser: "Web browser",
-	mime.RoleMailReader: "Mail",
-	mime.RoleTextEditor: "Text editor",
-	mime.RoleImages:     "Images",
-	mime.RolePDF:        "PDF",
-	mime.RoleVideo:      "Video",
-	mime.RoleFiles:      "Files",
-	mime.RoleTerminal:   "Terminal",
-}
-
-// roleCurrent is the id that is the explicit default for all of the role's
-// types, or "" when they disagree or one is unset.
-func (m *Model) roleCurrent(r mime.Role) string {
-	first := ""
-	for _, t := range mime.RoleTypes(r) {
+// roleCoverage answers the two questions the chip prints: the app that covers
+// the WHOLE bundle ("" when none does), and whether anything at all is set —
+// "3 of 5 set" and "nothing set" want different badges.
+func (m *Model) roleCoverage(r mime.Role) (current string, partial bool) {
+	ones, set, total, agree := "", 0, 0, true
+	for _, t := range m.roleTable().Types(r) {
+		total++
 		val, ok := m.view.ExplicitDefault(t)
 		if !ok || len(val.IDs) != 1 {
-			return ""
+			continue
 		}
-		if first == "" {
-			first = val.IDs[0]
-		} else if first != val.IDs[0] {
-			return ""
+		set++
+		if ones == "" {
+			ones = val.IDs[0]
+		} else if ones != val.IDs[0] {
+			agree = false // two apps claim the bundle: "who is my browser?" has no answer
 		}
 	}
-	return first
+	if agree && ones != "" && set == total {
+		return ones, false
+	}
+	return "", set > 0
 }
 
 // ChooseRole puts the strip on one role (clicking the active role again clears
@@ -514,7 +506,7 @@ func (m *Model) ChooseRole(r mime.Role) {
 		m.ClearRole()
 		return
 	}
-	if len(mime.RoleTypes(r)) == 0 {
+	if len(m.roleTable().Types(r)) == 0 {
 		return // an empty role: the strip stays off rather than on nothing
 	}
 	m.role = r
@@ -544,7 +536,7 @@ func (m *Model) roleIs(r mime.Role) bool { return m.roleActive() && m.role == r 
 
 // rolePartOf reports whether a type belongs to the active role.
 func (m *Model) rolePartOf(t mime.Type) bool {
-	r, ok := mime.RoleOf(t)
+	r, ok := m.roleTable().RoleOf(t)
 	return ok && r == m.role
 }
 
@@ -555,7 +547,7 @@ func (m *Model) roleTypes() []mime.Type {
 	if !m.roleActive() {
 		return nil
 	}
-	return mime.RoleTypes(m.role)
+	return m.roleTable().Types(m.role)
 }
 
 // AssignLabel is the assign button's caption: one line, or the whole role.
@@ -570,7 +562,7 @@ func (m *Model) AssignLabel() string {
 func (m *Model) roleSentence() string {
 	ts := m.roleTypes()
 	return fmt.Sprintf("%s: one change for %d type(s) — %s. Pick an app and the preview lists every line.",
-		roleLabels[m.role], len(ts), strings.Join(toStrings(ts), ", "))
+		m.roleTable().Label(m.role), len(ts), strings.Join(toStrings(ts), ", "))
 }
 
 // RoleSentence is the strip's explanation for the detail pane.
@@ -617,17 +609,17 @@ func indexOfRow(rows []Row, t mime.Type) int {
 // decision the wizard is about to write down.
 func (m *Model) WantsURLs() bool {
 	if m.wizard != nil {
-		return mimeWantsAny(m.wizardTypes())
+		return m.roleTable().WantsAny(m.wizardTypes())
 	}
 	if m.roleActive() {
 		for _, t := range m.roleTypes() {
-			if mime.WantsURLs(t) {
+			if m.roleTable().WantsURLs(t) {
 				return true
 			}
 		}
 		return false
 	}
-	return m.detail != nil && mime.WantsURLs(m.detail.Type)
+	return m.detail != nil && m.roleTable().WantsURLs(m.detail.Type)
 }
 
 // FieldCode is the Exec field code the role demands: "%u" for URL roles,

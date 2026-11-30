@@ -374,7 +374,7 @@ Concurrency contract (three rules, no more): **all** state is touched on the loo
 
 Screens:
 * **Types tab** — search field (extension / type / description / absolute path; also matches a desktop id or an `Exec` basename, Mimic lesson). Row: `icon · nickname ("PDF", "https link") · full type · explicit default · owner badge`; customised rows pinned on top. Detail pane: description, extensions, `Detected from: content` when a path was typed, **explicit default + the file that owns it**, and when nothing is set the line reads `no default set — would open with X (implicit)` and the radio list starts on *nothing selected* (F21; Mimic pre-ticked a guess and Apply wrote it). `[Added Associations]` chips; candidate order: **role hint** → **declares this type** → rest alphabetical, with `NoDisplay` / dead-`Exec` apps kept, labelled, and last. Each candidate prints its `.desktop` path (xdgctl's "FILE" column). Footer: "Writes one line to ~/.config/mimeapps.list".
-* **Common tasks strip** (top of Types tab) — the eight roles; each opens the picker and, on save, plans all of that role's types in one preview.
+* **Common tasks strip** (top of Types tab) — the roles of the table (twelve shipped, all configurable); each opens the picker and, on save, plans all of that role's types in one preview. The buttons flow onto as many rows as the window width asks for.
 * **Applications tab** — every installed app (`Name`, `id`, origin badge *user/system*, `MimeType` count, `Exec` target, `Exec` state badge: `binary not found` / `not executable` / `no %f or %u`, and "another entry points at this binary" when two ids share Argv0 — the `firefox`/`firefox-wayland` case, grouped by display only, keyed by id). Buttons: `Register portable app…`, `Edit entry…`, `Remove local entry`, `Reveal path`, and `Rebuild desktop database`, which is enabled whenever `CacheStale` reports entries missing from `mimeinfo.cache` (F19) — because users drop `.desktop` files in by hand, which is exactly what xdgctl's README tells its users to do manually.
 * **Register wizard** (4 steps, one dialog, `Back/Next/Cancel`, never writes until the last button):
   1. Binary: text field + *Browse* (own `pathbrowser`: `os.ReadDir` + filter + Up/Home, F17) + `Paste` from clipboard; validates existence and the executable bit; suggests an ID and warns on collision with an existing system entry.
@@ -473,6 +473,6 @@ Q7. as recommended
 | Q4 | English only | no string catalog; localisation stays limited to reading `Name[lang]` from entries |
 | Q5 | Xfce helper only | `desktop.RenderXfceHelper` + `xdg.LayerKind`; no GNOME/KDE writes planned beyond the shared MIME layer |
 | Q6 | per-change "also write to `xfce-mimeapps.list`" checkbox | `xdg.ShadowRegistries` + one extra `mimeapps.Write` in the plan, off by default |
-| Q7 | role table in Go | `internal/mime/roles.go`; no user-editable role file |
+| Q7 | role table in Go | `internal/mime/roles.go`; **superseded after v1**: the rows became data (`mime.RoleDef` + `RoleTable`) and `config.json`'s `roles` list patches them — same defaults, but a new bundle no longer needs a Go edit |
 
 Build progress: **phase 0 done** (`go.mod`, `Makefile` with `no-exec-gate` + `single-writer-gate`, five package skeletons; `go build ./...` and both gates pass). Phases 1–7 per §6.

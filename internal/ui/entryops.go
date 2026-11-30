@@ -215,13 +215,9 @@ func (m *Model) WizardSetBinary(p string) {
 		w.Icon = m.guessedIcon(w.IconGuesses)
 	}
 	if len(w.Roles) == 0 {
-		w.Roles = guessRoles(w.Binary, w.guessCategories())
+		w.Roles = m.guessRoles(w.Binary, m.categoriesFor(w.Roles))
 	}
 }
-
-// guessCategories is the Categories= value implied by the ticked roles; it
-// feeds the icon/role guessing and is what the entry gets (§1's example).
-func (w *Wizard) guessCategories() string { return categoriesFor(w.Roles) }
 
 // checkBinary answers "is this a file we can register?" — existence plus the
 // executable bit (plan §5.5 step 1). It never runs the binary.
@@ -516,11 +512,11 @@ func (m *Model) wizardTypes() []mime.Type {
 		seen[n] = true
 		out = append(out, n)
 	}
-	for r, on := range w.Roles {
-		if !on {
+	for _, d := range m.roleTable().Rows() {
+		if !w.Roles[d.Role] {
 			continue
 		}
-		for _, t := range mime.RoleTypes(r) {
+		for _, t := range d.Types {
 			add(t)
 		}
 	}
@@ -569,8 +565,17 @@ func parseTypeList(s string) []mime.Type {
 	return out
 }
 
-// categoriesFor is the Categories= value implied by the ticked roles.
-func categoriesFor(roles map[mime.Role]bool) string {
+// categoriesFor is the Categories= value implied by the ticked roles: every
+// row's Categories column, in table order, de-duplicated. It feeds the
+// icon/role guessing and is what a newly registered entry gets written
+// (§1's example), so a row the settings file invented contributes exactly the
+// categories the file named — and nothing the eight Go switches used to guess.
+// The offered rows only: a disabled row has no checkbox in step 3, so it can
+// never be ticked and must not sneak categories into the entry.
+func (m *Model) categoriesFor(roles map[mime.Role]bool) string {
+	if len(roles) == 0 {
+		return ""
+	}
 	var cs []string
 	add := func(c string) {
 		for _, have := range cs {
@@ -580,94 +585,71 @@ func categoriesFor(roles map[mime.Role]bool) string {
 		}
 		cs = append(cs, c)
 	}
-	for r, on := range roles {
-		if !on {
+	for _, d := range m.roleTable().Rows() {
+		if !roles[d.Role] {
 			continue
 		}
-		switch r {
-		case mime.RoleWebBrowser:
-			add("Network")
-			add("WebBrowser")
-		case mime.RoleMailReader:
-			add("Network")
-			add("Email")
-		case mime.RoleTextEditor:
-			add("Utility")
-			add("TextEditor")
-		case mime.RoleImages:
-			add("Graphics")
-			add("Viewer")
-		case mime.RolePDF:
-			add("Utility")
-			add("Viewer")
-		case mime.RoleVideo:
-			add("AudioVideo")
-		case mime.RoleFiles:
-			add("System")
-			add("FileManager")
-		case mime.RoleTerminal:
-			add("System")
-			add("TerminalEmulator")
+		for _, c := range d.Categories {
+			add(c)
 		}
 	}
 	return strings.Join(cs, ";")
 }
 
-// roleForWizard is the role the Xfce helper would be written for, "" when the
-// selection names neither of the two Xfce helper categories (F11 covers only
-// WebBrowser and MailReader).
-func roleForWizard(roles map[mime.Role]bool) mime.Role {
-	if roles[mime.RoleWebBrowser] {
-		return mime.RoleWebBrowser
-	}
-	if roles[mime.RoleMailReader] {
-		return mime.RoleMailReader
+// roleForWizard is the role the Xfce helper would be written for: the first
+// ticked row whose Xfce column names a helpers.rc category (F11 covers only
+// WebBrowser and MailReader, and today only the built-in table says so — a row
+// from the settings file may name another, and zen-def will write that key).
+func (m *Model) roleForWizard(roles map[mime.Role]bool) mime.Role {
+	for _, d := range m.roleTable().Rows() {
+		if d.Xfce != "" && roles[d.Role] {
+			return d.Role
+		}
 	}
 	return ""
 }
 
-// guessRoles is step 3's pre-tick: the name and the guessed categories.
-func guessRoles(binary, categories string) map[mime.Role]bool {
+// guessRoles is step 3's pre-tick: the binary's name matched against the table's
+// Guess column, then the guessed categories matched against its Categories
+// column. Each signal picks ONE row per match — the first row in table order
+// that claims the name or the category — because a tick adds a whole bundle of
+// defaults to the entry, and "AudioVideo" naming both the video and the audio
+// row would tick two things the user then has to untick.
+func (m *Model) guessRoles(binary, categories string) map[mime.Role]bool {
 	out := map[mime.Role]bool{}
+	rows := m.roleTable().Rows()
 	n := strings.ToLower(filepath.Base(filepath.Clean(binary)))
-	has := func(sub string) bool { return strings.Contains(n, sub) }
-	switch {
-	case has("firefox"), has("chrome"), has("chromium"), has("brave"), has("edge"), has("opera"), has("vivaldi"), has("browser"):
-		out[mime.RoleWebBrowser] = true
-	case has("thunderbird"), has("betterbird"), has("mailspring"), has("geary"), has("claws"), has("mail"):
-		out[mime.RoleMailReader] = true
-	case has("kate"), has("gedit"), has("nano"), has("vim"), has("emacs"), has("sublime"), has("editor"), has("writer"), has("code"):
-		out[mime.RoleTextEditor] = true
-	case has("gimp"), has("krita"), has("digikam"), has("photocraft"), has("eog"), has("gwenview"), has("image"):
-		out[mime.RoleImages] = true
-	case has("pdf"):
-		out[mime.RolePDF] = true
-	case has("vlc"), has("mpv"), has("mplayer"), has("totem"), has("kdenlive"):
-		out[mime.RoleVideo] = true
-	case has("thunar"), has("nautilus"), has("dolphin"), has("pcmanfm"), has("nemo"):
-		out[mime.RoleFiles] = true
-	case has("term"), has("konsole"), has("alacritty"), has("xterm"), has("kitty"):
-		out[mime.RoleTerminal] = true
+	for _, d := range rows {
+		for _, g := range d.Guess {
+			if g != "" && strings.Contains(n, strings.ToLower(g)) {
+				out[d.Role] = true
+				return out
+			}
+		}
 	}
 	for _, c := range strings.Split(categories, ";") {
-		switch strings.TrimSpace(c) {
-		case "WebBrowser":
-			out[mime.RoleWebBrowser] = true
-		case "Email":
-			out[mime.RoleMailReader] = true
-		case "TextEditor":
-			out[mime.RoleTextEditor] = true
-		case "FileManager":
-			out[mime.RoleFiles] = true
-		case "TerminalEmulator":
-			out[mime.RoleTerminal] = true
-		case "Graphics", "Viewer":
-			out[mime.RoleImages] = true
-		case "AudioVideo":
-			out[mime.RoleVideo] = true
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		for _, d := range rows {
+			if roleListsCategory(d, c) {
+				out[d.Role] = true
+				break // one row per category, in table order
+			}
 		}
 	}
 	return out
+}
+
+// roleListsCategory reports whether a row writes or hints this XDG category.
+func roleListsCategory(d mime.RoleDef, c string) bool {
+	for _, dc := range d.Categories {
+		if strings.EqualFold(dc, c) {
+			return true
+		}
+	}
+	return false
 }
 
 // prettyName is the plan's "de-dasherised basename": firefox-portable →
@@ -784,7 +766,7 @@ func (m *Model) BuildWizardPlan() {
 	}
 
 	// 4. the Xfce helper, only when the session is Xfce and it was ticked.
-	w.XfceRole = roleForWizard(w.Roles)
+	w.XfceRole = m.roleForWizard(w.Roles)
 	if w.XfceHelper && m.XfceAvailable() && w.XfceRole != "" {
 		hw, hpath, label, err := m.helperWrites(w, en)
 		if err != nil {
@@ -804,7 +786,7 @@ func (m *Model) BuildWizardPlan() {
 				Msg: fmt.Sprintf("%s is not in the system database — it is still written and readable (F9)", t)})
 		}
 	}
-	if mime.WantsURLs(types[0]) && !strings.Contains(en.Exec, "%u") && !strings.Contains(en.Exec, "%U") {
+	if m.roleTable().WantsURLs(types[0]) && !strings.Contains(en.Exec, "%u") && !strings.Contains(en.Exec, "%U") {
 		p.AddWarn(mimeapps.Warning{Code: mimeapps.WarnNoFieldCode,
 			Msg: "Exec has no %u, so a URL would not reach the program (D9)."})
 	}
@@ -836,10 +818,11 @@ func headlineType(types []mime.Type) mime.Type {
 // helperWrites is F11's pair: the helper .desktop in $DataHome/xfce4/helpers
 // plus the one line in $ConfigHome/xfce4/helpers.rc.
 func (m *Model) helperWrites(w *Wizard, en desktop.Entry) ([]mimeapps.Write, string, string, error) {
-	cat := "WebBrowser"
-	if w.XfceRole == mime.RoleMailReader {
-		cat = "MailReader"
+	d, ok := m.roleTable().Def(w.XfceRole)
+	if !ok || d.Xfce == "" {
+		return nil, "", "", fmt.Errorf("no Xfce helper for %q: its role row names no helpers.rc category", w.XfceRole)
 	}
+	cat := d.Xfce
 	name := "custom-" + cat
 	helperID := name + ".desktop"
 	dir := m.env.ResolvePath(filepath.Join(m.env.DataHome, "xfce4", "helpers"))
@@ -868,7 +851,7 @@ func (m *Model) helperWrites(w *Wizard, en desktop.Entry) ([]mimeapps.Write, str
 // existing user entry with these fields replaced (Q2).
 func (m *Model) wizardEntry(w *Wizard, types []mime.Type) (desktop.Entry, error) {
 	code := "%F"
-	if mimeWantsAny(types) {
+	if m.mimeWantsAny(types) {
 		code = "%u"
 	}
 	binary := filepath.Clean(w.Binary)
@@ -887,7 +870,7 @@ func (m *Model) wizardEntry(w *Wizard, types []mime.Type) (desktop.Entry, error)
 		en.Name = strings.TrimSpace(w.Name)
 		en.Icon = strings.TrimSpace(w.Icon)
 		en.Mimes = mergeTypes(en.Mimes, types)
-		if cats := w.guessCategories(); cats != "" {
+		if cats := m.categoriesFor(w.Roles); cats != "" {
 			en.Categories = strings.Split(strings.Trim(cats, ";"), ";")
 		}
 		// The point of the wizard is a working Exec: replace it, but keep the
@@ -902,7 +885,7 @@ func (m *Model) wizardEntry(w *Wizard, types []mime.Type) (desktop.Entry, error)
 		en.Keys["Name"] = en.Name
 		en.Keys["Icon"] = en.Icon
 		en.Keys["MimeType"] = strings.Join(toStrings(en.Mimes), ";") + ";"
-		if cats := w.guessCategories(); cats != "" {
+		if cats := m.categoriesFor(w.Roles); cats != "" {
 			en.Keys["Categories"] = cats + ";"
 		}
 		if en.Type == "" {
@@ -918,7 +901,7 @@ func (m *Model) wizardEntry(w *Wizard, types []mime.Type) (desktop.Entry, error)
 		Icon:       strings.TrimSpace(w.Icon),
 		Exec:       exec,
 		Mimes:      types,
-		Categories: splitListCI(w.guessCategories()),
+		Categories: splitListCI(m.categoriesFor(w.Roles)),
 		Type:       "Application",
 	}, nil
 }
@@ -932,14 +915,11 @@ func sameBinary(exec, binary string) bool {
 	return strings.Trim(toks[0], `"'`) == binary
 }
 
-// mimeWantsAny reports whether any of the types receives a URL.
-func mimeWantsAny(types []mime.Type) bool {
-	for _, t := range types {
-		if mime.WantsURLs(t) {
-			return true
-		}
-	}
-	return false
+// mimeWantsAny reports whether any of the types receives a URL, which is the
+// question the wizard asks about the ONE Exec line it is about to write for a
+// whole selection.
+func (m *Model) mimeWantsAny(types []mime.Type) bool {
+	return m.roleTable().WantsAny(types)
 }
 
 // mergeTypes is the union of what the entry declares and what the wizard

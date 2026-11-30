@@ -205,6 +205,13 @@ type Model struct {
 	// role is the Common-tasks strip's active role ("" = none). It turns the
 	// single-line assign into a one-preview bundle (PlanSetDefaults).
 	role mime.Role
+	// roles is the Common-tasks TABLE the whole UI asks its role questions of:
+	// the built-in rows of mime.DefaultRoles patched by the settings file's
+	// "roles" list. It is resolved once, from the loaded settings, so the strip,
+	// the wizard, the candidate ranking and the field-code rule can never
+	// disagree about what a role is (two label maps and three order lists were
+	// how one added a role before; there is now one row of data).
+	roles *mime.RoleTable
 	// patchExec is the D9 checkbox: add the role's field code to the local
 	// copy of the entry, because an Exec without %u cannot receive a URL.
 	patchExec bool
@@ -246,6 +253,7 @@ func NewModel(e xdg.Env) (*Model, error) {
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
 	m.loadSettings()
+	m.buildRoles()
 
 	v, err := mimeapps.Merge(e, m.hints())
 	if v == nil {
@@ -851,7 +859,8 @@ func (m *Model) buildDetail(t mime.Type) *Detail {
 // alphabetical inside each bucket, with the apps GLib would hide kept,
 // labelled, and put last (F20, D15).
 func (m *Model) candidates(t mime.Type) []Candidate {
-	role, hasRole := mime.RoleOf(t)
+	roles := m.roleTable()
+	role, hasRole := roles.RoleOf(t)
 	out := make([]Candidate, 0, len(m.apps))
 	for _, a := range m.apps {
 		c := Candidate{
@@ -864,9 +873,16 @@ func (m *Model) candidates(t mime.Type) []Candidate {
 		if c.Name == "" {
 			c.Name = a.ID
 		}
-		if hasRole && categoryMatches(a.Categories, role) {
+		if hasRole && categoryMatches(a.Categories, roles.Category(role)) {
 			c.RoleHint = true
-			c.Badges = append(c.Badges, "role: "+string(role))
+			// The row's own name, which is what the strip calls it; the id is
+			// printed too when a settings file made the two differ, so a badge can
+			// always be traced back to the row that produced it.
+			if name := roles.Label(role); name == string(role) {
+				c.Badges = append(c.Badges, "role: "+name)
+			} else {
+				c.Badges = append(c.Badges, "role: "+name+" ("+string(role)+")")
+			}
 		}
 		if c.Declares {
 			c.Badges = append(c.Badges, "declares this type")
@@ -916,9 +932,8 @@ func bucket(c Candidate) int {
 	return 2
 }
 
-// categoryMatches is the role's Category hint from the plan §5.2 table.
-func categoryMatches(cats string, r mime.Role) bool {
-	want := roleCategory[r]
+// categoryMatches is the role's Category hint from the Common-tasks table.
+func categoryMatches(cats, want string) bool {
 	if want == "" || cats == "" {
 		return false
 	}
@@ -928,20 +943,6 @@ func categoryMatches(cats string, r mime.Role) bool {
 		}
 	}
 	return false
-}
-
-// roleCategory is the plan's Category hint column. The type lists live in
-// internal/mime/roles.go; only the human-facing category is here, because it
-// is a display hint and nothing else may decide from it.
-var roleCategory = map[mime.Role]string{
-	mime.RoleWebBrowser: "WebBrowser",
-	mime.RoleMailReader: "Email",
-	mime.RoleTextEditor: "TextEditor",
-	mime.RoleFiles:      "FileManager",
-	mime.RoleTerminal:   "TerminalEmulator",
-	mime.RoleImages:     "Graphics",
-	mime.RolePDF:        "Viewer",
-	mime.RoleVideo:      "AudioVideo",
 }
 
 // implicit is "what a consumer picks with nothing set" — shown, never

@@ -8,6 +8,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -205,7 +206,7 @@ func TestBrokenJSONIsANoteNotACrash(t *testing.T) {
 	bin := t.TempDir()
 	write(t, filepath.Join(bin, "config.json"), `{"zoom": 1.2,`)
 	cfg, notes, where := LoadFrom(unrootedEnv(), bin, t.TempDir())
-	if cfg != Default() {
+	if !same(cfg, Default()) {
 		t.Errorf("a file that does not parse changed the settings: %+v", cfg)
 	}
 	if !where.Found {
@@ -220,7 +221,7 @@ func TestEmptyFileIsTheDefaultsQuietly(t *testing.T) {
 	bin := t.TempDir()
 	write(t, filepath.Join(bin, "config.json"), "   \n")
 	cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
-	if cfg != Default() {
+	if !same(cfg, Default()) {
 		t.Errorf("an empty file changed the settings: %+v", cfg)
 	}
 	if len(notes) != 1 || !strings.Contains(notes[0], "empty") {
@@ -291,7 +292,7 @@ func TestSaveRoundTripsIntoTheFileItCameFrom(t *testing.T) {
 		t.Error("the temp file survived the write")
 	}
 	cfg, notes, where := LoadFrom(unrootedEnv(), dir, t.TempDir())
-	if !where.Found || cfg != in {
+	if !where.Found || !same(cfg, in) {
 		t.Fatalf("round trip gave %+v from %s", cfg, where)
 	}
 	if len(notes) != 0 {
@@ -332,5 +333,94 @@ func write(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// same is the equality a Config can no longer spell with !=: the settings
+// struct gained a slice field ("roles"), so the comparison is by value, field by
+// field, which is what the three assertions below mean by "unchanged".
+func same(a, b Config) bool { return reflect.DeepEqual(a, b) }
+
+// The "roles" list is stored, not interpreted: what the file said is what the
+// next write must put back, so internal/ui can merge it over the built-in
+// table without this package deciding anything about MIME types.
+func TestRolesAreStoredAndWrittenBackVerbatim(t *testing.T) {
+	bin := t.TempDir()
+	typed := `{"zoom": 1, "roles": [
+	  {"id": "audio", "label": "Music", "types": ["audio/flac", "audio/ogg"], "urls": false, "disabled": true}
+	]}`
+	write(t, filepath.Join(bin, "config.json"), typed)
+	cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
+	if len(notes) != 0 {
+		t.Fatalf("a well-formed roles list needed no repair: %v", notes)
+	}
+	if len(cfg.Roles) != 1 {
+		t.Fatalf("%d role rows, want one: %+v", len(cfg.Roles), cfg.Roles)
+	}
+	r := cfg.Roles[0]
+	if r.ID != "audio" || r.Label != "Music" || r.Category != "" || !r.Disabled {
+		t.Errorf("the row was not read as written: %+v", r)
+	}
+	if len(r.Types) != 2 || r.Types[0] != "audio/flac" {
+		t.Errorf("types = %v", r.Types)
+	}
+	// "urls": false is an ANSWER, not an absence — hence the pointer.
+	if r.URLs == nil || *r.URLs {
+		t.Errorf("urls = %v, want a pointer to false", r.URLs)
+	}
+
+	out := Location{Path: filepath.Join(t.TempDir(), "config.json")}
+	if err := Save(out, cfg); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(out.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	for _, want := range []string{`"id": "audio"`, `"Music"`, `"audio/ogg"`, `"urls": false`, `"disabled": true`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the rewritten file lost %s:\n%s", want, s)
+		}
+	}
+	// A build with no roles list writes no key at all: the defaults are not the
+	// user's business until they say otherwise.
+	plain := Location{Path: filepath.Join(t.TempDir(), "config.json")}
+	if err := Save(plain, Default()); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(plain.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "roles") {
+		t.Errorf("an empty roles list was written anyway:\n%s", raw)
+	}
+}
+
+// A key zen-def does not know is not merely ignored: the next settings change
+// rewrites the file from the struct and the user's line is gone. So it is said
+// out loud at load, before anything is lost.
+func TestAnUnknownRolesKeyIsNamedBeforeItIsDropped(t *testing.T) {
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, "config.json"),
+		`{"roles":[{"id":"audio","mimes":["audio/flac"],"disabledd":true,"Label":"Music"}]}`)
+	cfg, notes, _ := LoadFrom(unrootedEnv(), bin, t.TempDir())
+	joined := strings.Join(notes, "\n")
+	for _, want := range []string{`"mimes"`, `"disabledd"`, "dropped"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("no note names %s:\n%s", want, joined)
+		}
+	}
+	// A key that merely differs in case IS read (encoding/json matches
+	// case-insensitively), so it must not be reported as unknown.
+	if strings.Contains(joined, `"Label"`) {
+		t.Errorf("a key zen-def understood was reported as unknown:\n%s", joined)
+	}
+	if len(cfg.Roles) != 1 || cfg.Roles[0].Label != "Music" {
+		t.Errorf("the readable fields were not loaded: %+v", cfg.Roles)
+	}
+	if len(cfg.Roles[0].Types) != 0 {
+		t.Errorf("mimes is not types, so nothing should have been read: %v", cfg.Roles[0].Types)
 	}
 }

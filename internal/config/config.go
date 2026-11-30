@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	"zen-def/internal/xdg"
@@ -28,6 +29,55 @@ type Config struct {
 	// follows the desktop's own settings file (see xdg.Env.ColourScheme) and
 	// becomes ThemeLight or ThemeDark.
 	Theme string `json:"theme"`
+	// Roles patches the Common-tasks table: the bundles the strip writes in one
+	// click. Absent means the built-in twelve rows (internal/mime.DefaultRoles);
+	// every field of an entry is optional except `id`, so the same mechanism
+	// relabels a built-in row, re-bundles it, hides it (`"disabled": true`) or
+	// invents one. The merge lives in internal/ui/settings.go, which is the
+	// glue file; this package only stores what the file said, verbatim, so a
+	// zoom change written back cannot silently rewrite the user's role list
+	// into its expanded form.
+	Roles []Role `json:"roles,omitempty"`
+}
+
+// Role is one entry of the settings file's "roles" list. It is a PATCH of one
+// row of internal/mime.RoleDef, and its field names are that struct's: an
+// omitted field keeps the built-in value of the row with the same id, and a
+// brand-new id adds a row from the fields given here plus RoleDef's defaults.
+//
+//	{ "id": "mail-reader", "label": "Email" }          // relabel, keep the bundle
+//	{ "id": "audio", "types": ["audio/mpeg","audio/flac"] }  // new row
+//	{ "id": "terminal", "disabled": true }             // no button, same facts
+//
+// Order is meaningful: the listed rows come first, in the order listed, and the
+// built-ins that were not listed follow in their default order — which is how
+// the strip can be re-ordered as well as extended.
+type Role struct {
+	// ID is the role's stable name ("audio"), which is also the key a built-in
+	// row is patched by. Required.
+	ID string `json:"id"`
+	// Label is what the button prints. Empty keeps the built-in's label, or
+	// the id for a new row.
+	Label string `json:"label,omitempty"`
+	// Types REPLACES the bundle (it does not extend it): the whole list zen-def
+	// writes for this one click, in assignment order.
+	Types []string `json:"types,omitempty"`
+	// Category is the XDG desktop category that ranks candidates for the role,
+	// and Categories is what a newly registered entry gets written.
+	Category   string   `json:"category,omitempty"`
+	Categories []string `json:"categories,omitempty"`
+	// URLs says the app receives a URI, so its Exec needs %u. A pointer
+	// because "not said" (inherit the built-in) and "false" are different
+	// answers.
+	URLs *bool `json:"urls,omitempty"`
+	// Xfce is the helpers.rc category this role answers, when Xfce has one.
+	Xfce string `json:"xfce,omitempty"`
+	// Guess lists the name fragments that pre-tick this role in the register
+	// wizard ("audacious" ticks Audio).
+	Guess []string `json:"guess,omitempty"`
+	// Disabled drops the button but keeps the types' role, so a type still
+	// explains itself in the detail pane.
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // The ranges. They live here so a test can assert them and the UI cannot
@@ -211,12 +261,51 @@ func load(e xdg.Env, binDir, wd string) (Config, []string, Location) {
 			break
 		}
 		notes = append(notes, cfg.sanitise()...)
+		notes = append(notes, unknownRoleKeys(raw)...)
 		break
 	}
 	if !found.Found {
 		found = writeTarget(locs)
 	}
 	return cfg, notes, found
+}
+
+// roleKeys is every key a "roles" entry understands. encoding/json ignores what
+// it does not know, and Save writes the STRUCT back, so a misspelt key is not
+// merely inert: it is erased the next time any setting changes. This package
+// cannot keep bytes it does not model, so it says so instead — the same
+// transparency the zoom and the theme get.
+var roleKeys = map[string]bool{
+	"id": true, "label": true, "types": true, "category": true,
+	"categories": true, "urls": true, "xfce": true, "guess": true, "disabled": true,
+}
+
+// unknownRoleKeys names, in file order, the keys of the "roles" list that
+// zen-def will drop on its next write.
+func unknownRoleKeys(raw []byte) []string {
+	var doc struct {
+		Roles []map[string]json.RawMessage `json:"roles"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil // already reported as "not valid JSON" by the caller
+	}
+	var out []string
+	for i, entry := range doc.Roles {
+		var bad []string
+		for k := range entry {
+			// Decoded case-insensitively, like encoding/json itself: "Label" IS
+			// read, so it is not a key worth warning about.
+			if !roleKeys[strings.ToLower(k)] {
+				bad = append(bad, k)
+			}
+		}
+		sort.Strings(bad)
+		for _, k := range bad {
+			out = append(out, fmt.Sprintf(
+				"settings: roles entry #%d says %q, which zen-def does not know; it is ignored and will be dropped from the file on the next settings change", i+1, k))
+		}
+	}
+	return out
 }
 
 // sanitise clamps every value into its range and returns one note per repair, so

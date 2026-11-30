@@ -405,18 +405,15 @@ func (w *wizardDialog) iconRow(gtx layout.Context, th *material.Theme, icons *ic
 func (w *wizardDialog) step3(gtx layout.Context, th *material.Theme, m *Model) []layout.Widget {
 	dz := m.WizardData()
 	var ws []layout.Widget
-	for _, r := range []mime.Role{
-		mime.RoleWebBrowser, mime.RoleMailReader, mime.RoleTextEditor, mime.RoleImages,
-		mime.RolePDF, mime.RoleVideo, mime.RoleFiles, mime.RoleTerminal,
-	} {
-		r := r
+	for _, d := range m.roleTable().Rows() {
+		r, bundle := d.Role, append([]mime.Type(nil), d.Types...)
 		b := w.roles[r]
 		if b == nil {
 			b = &widget.Bool{}
 			w.roles[r] = b
 		}
 		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-			label := roleLabels[r] + "  —  " + strings.Join(typeNames(mime.RoleTypes(r)), ", ")
+			label := m.roleTable().Label(r) + "  —  " + strings.Join(typeNames(bundle), ", ")
 			return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return syncCheck(gtx, th, b, label, dz.Roles[r], func(on bool) { m.WizardToggleRole(r, on) })
 			})
@@ -466,7 +463,7 @@ func (w *wizardDialog) step4(gtx layout.Context, th *material.Theme, m *Model) [
 	if m.XfceAvailable() && dz.XfceRole != "" {
 		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
 			return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return syncCheck(gtx, th, &w.xfce, "…also set as Xfce "+roleLabels[dz.XfceRole]+" (helpers.rc + a helper file, F11)",
+				return syncCheck(gtx, th, &w.xfce, "…also set as Xfce "+m.roleTable().Label(dz.XfceRole)+" (helpers.rc + a helper file, F11)",
 					dz.XfceHelper, func(on bool) { m.WizardSetXfceHelper(on) })
 			})
 		})

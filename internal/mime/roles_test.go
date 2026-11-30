@@ -11,6 +11,7 @@ import (
 // the negative half — a type the table does not name has no role, however
 // well the system knows it.
 func TestRoleOfSchemeHandler(t *testing.T) {
+	tbl := DefaultRoleTable()
 	for _, c := range []struct {
 		in   Type
 		want Role
@@ -36,20 +37,20 @@ func TestRoleOfSchemeHandler(t *testing.T) {
 		{"application/octet-stream", "", false},
 		{"text/HTML;", "", false}, // a malformed name is not a role key either
 	} {
-		got, ok := RoleOf(c.in)
+		got, ok := tbl.RoleOf(c.in)
 		if ok != c.ok || (c.ok && got != c.want) {
-			t.Errorf("RoleOf(%q) = %q/%v, want %q/%v", c.in, got, ok, c.want, c.ok)
+			t.Errorf("tbl.RoleOf(%q) = %q/%v, want %q/%v", c.in, got, ok, c.want, c.ok)
 		}
 	}
 
 	// RoleTypes is the plan table, in order, and returns a copy.
-	web := RoleTypes(RoleWebBrowser)
+	web := tbl.Types(RoleWebBrowser)
 	want := []Type{
 		"x-scheme-handler/http", "x-scheme-handler/https",
 		"text/html", "application/xhtml+xml", "text/xml",
 	}
 	if len(web) != len(want) {
-		t.Fatalf("RoleTypes(WebBrowser) = %v, want %v", web, want)
+		t.Fatalf("tbl.Types(WebBrowser) = %v, want %v", web, want)
 	}
 	for i := range want {
 		if web[i] != want[i] {
@@ -57,10 +58,10 @@ func TestRoleOfSchemeHandler(t *testing.T) {
 		}
 	}
 	web[0] = "clobbered"
-	if RoleTypes(RoleWebBrowser)[0] != "x-scheme-handler/http" {
+	if tbl.Types(RoleWebBrowser)[0] != "x-scheme-handler/http" {
 		t.Error("RoleTypes handed out the table itself")
 	}
-	if RoleTypes(Role("no-such-role")) != nil {
+	if tbl.Types(Role("no-such-role")) != nil {
 		t.Error("an unknown role must answer nothing")
 	}
 	// Every role has at least one type (the strip must never render empty).
@@ -68,13 +69,13 @@ func TestRoleOfSchemeHandler(t *testing.T) {
 		RoleWebBrowser, RoleMailReader, RoleTextEditor, RoleFiles,
 		RoleTerminal, RoleImages, RolePDF, RoleVideo,
 	} {
-		if len(RoleTypes(r)) == 0 {
+		if len(tbl.Types(r)) == 0 {
 			t.Errorf("role %s has no types", r)
 		}
 		// And every listed type answers back with that role.
-		for _, ty := range RoleTypes(r) {
-			if got, ok := RoleOf(ty); !ok || got != r {
-				t.Errorf("RoleOf(%s) = %q/%v, want %s (table and inverse disagree)", ty, got, ok, r)
+		for _, ty := range tbl.Types(r) {
+			if got, ok := tbl.RoleOf(ty); !ok || got != r {
+				t.Errorf("tbl.RoleOf(%s) = %q/%v, want %s (table and inverse disagree)", ty, got, ok, r)
 			}
 		}
 	}
@@ -86,6 +87,7 @@ func TestRoleOfSchemeHandler(t *testing.T) {
 // not open" failure. File types want %F; so do the two roles the plan table
 // gives %F even though they are scheme handlers (trash, term).
 func TestRoleWantsURLs(t *testing.T) {
+	tbl := DefaultRoleTable()
 	for _, c := range []struct {
 		in   Type
 		want bool
@@ -106,24 +108,30 @@ func TestRoleWantsURLs(t *testing.T) {
 		{"inode/directory", false},
 		{"x-scheme-handler/trash", false}, // Files role: the table says %F
 		{"x-scheme-handler/term", false},  // Terminal role: the table says %F
+		// Calendar mixes a scheme handler with a file type and answers once, for
+		// the ONE Exec line the bundle writes: a calendar that can take %F
+		// cannot receive webcal:, so the row says URL for all of its types.
+		{"x-scheme-handler/webcal", true},
+		{"text/calendar", true},
+		{"application/x-iso9660-image", false}, // no role, and not a URI
 	} {
-		if got := WantsURLs(c.in); got != c.want {
-			t.Errorf("WantsURLs(%q) = %v, want %v", c.in, got, c.want)
+		if got := tbl.WantsURLs(c.in); got != c.want {
+			t.Errorf("tbl.WantsURLs(%q) = %v, want %v", c.in, got, c.want)
 		}
 	}
 
-	// The role/field-code link is the plan table's: exactly the URL roles
-	// want URLs; nothing RoleTypes lists as a file type flips that.
+	// The role/field-code link is the table's: exactly the URL rows want URLs;
+	// nothing RoleTypes lists as a file type flips that.
 	for _, r := range []Role{RoleWebBrowser, RoleMailReader} {
-		for _, ty := range RoleTypes(r) {
-			if !WantsURLs(ty) {
+		for _, ty := range tbl.Types(r) {
+			if !tbl.WantsURLs(ty) {
 				t.Errorf("%s: role %s is a URL role but WantsURLs is false", ty, r)
 			}
 		}
 	}
 	for _, r := range []Role{RoleTextEditor, RoleFiles, RoleTerminal, RoleImages, RolePDF, RoleVideo} {
-		for _, ty := range RoleTypes(r) {
-			if WantsURLs(ty) {
+		for _, ty := range tbl.Types(r) {
+			if tbl.WantsURLs(ty) {
 				t.Errorf("%s: role %s is a file role but WantsURLs is true", ty, r)
 			}
 		}
@@ -139,6 +147,7 @@ func TestRoleWantsURLs(t *testing.T) {
 // WebBrowser.
 func TestAncestryInheritanceNotAppliedButListed(t *testing.T) {
 	d := loadFixture(t, Extra{})
+	tbl := DefaultRoleTable()
 
 	// Listed: the fixture's subclasses file says text/html -> text/plain and
 	// image/apng -> image/png.
@@ -167,22 +176,22 @@ func TestAncestryInheritanceNotAppliedButListed(t *testing.T) {
 	// Not applied to roles: text/plain is TextEditor and its CHILD text/html
 	// is WebBrowser — one table row each, no inheritance either way. And
 	// image/apng, a child of the Images type image/png, has no role at all.
-	if r, _ := RoleOf("text/plain"); r != RoleTextEditor {
-		t.Errorf("RoleOf(text/plain) = %s, want text-editor", r)
+	if r, _ := tbl.RoleOf("text/plain"); r != RoleTextEditor {
+		t.Errorf("tbl.RoleOf(text/plain) = %s, want text-editor", r)
 	}
-	if r, _ := RoleOf("text/html"); r != RoleWebBrowser {
-		t.Errorf("RoleOf(text/html) = %s, want web-browser (not inherited from the parent)", r)
+	if r, _ := tbl.RoleOf("text/html"); r != RoleWebBrowser {
+		t.Errorf("tbl.RoleOf(text/html) = %s, want web-browser (not inherited from the parent)", r)
 	}
-	if _, ok := RoleOf("image/apng"); ok {
-		t.Error("RoleOf(image/apng) answered: ancestry leaked into the role table (image/png is Images)")
+	if _, ok := tbl.RoleOf("image/apng"); ok {
+		t.Error("tbl.RoleOf(image/apng) answered: ancestry leaked into the role table (image/png is Images)")
 	}
 	// Same for WantsURLs: application/xhtml+xml is a WebBrowser type because
 	// the table says so; its ancestry (if the loaded DB has one) changes
 	// nothing, and a plain text child of nothing keeps %F.
-	if !WantsURLs("application/xhtml+xml") {
+	if !tbl.WantsURLs("application/xhtml+xml") {
 		t.Error("application/xhtml+xml must want URLs per the table")
 	}
-	if WantsURLs("image/apng") {
+	if tbl.WantsURLs("image/apng") {
 		t.Error("image/apng inherited WantsURLs from image/png")
 	}
 }

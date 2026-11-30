@@ -86,18 +86,19 @@ it does not launch a file manager, because the program never launches anything.
 when it wins, and offers a per-change checkbox, *off by default*, to write the
 same line there too. It never writes it quietly, and never deletes it.
 
-### Text size, wheel speed, and theme (`config.json`)
+### Text size, wheel speed, theme, and the task bundles (`config.json`)
 
-Three things the desktop knows better than the program: how big the text
-should be, how far a wheel click should travel, and which colours the room
-should be wearing. All three are settings in `internal/config`, one JSON
-object with three keys:
+Four things the desktop knows better than the program: how big the text
+should be, how far a wheel click should travel, which colours the room
+should be wearing, and which jobs deserve a one-click button. All four are
+settings in `internal/config`, one JSON object:
 
 ```json
 {
   "zoom": 1,
   "scroll_speed": 4,
-  "theme": "auto"
+  "theme": "auto",
+  "roles": []
 }
 ```
 
@@ -138,6 +139,75 @@ object with three keys:
   This checkout is `cobalt2`: black-on-yellow buttons on a deep blue page. The
   file is the only way to change it — zen-def has no theme picker, and a zoom
   you can reach with a key is a different thing from a palette you choose once.
+
+#### The `roles` list: the Common-tasks buttons
+
+The panel above the search box writes one bundle per click: *Web browser* sets
+`x-scheme-handler/http`, `…/https`, `text/html`, `application/xhtml+xml` and
+`text/xml` in a single previewed plan. Twelve rows ship built in — Web browser,
+Mail, Calendar, Text editor, Code, Video, Audio, Images, PDF, Archives, Files,
+Terminal — and `roles` is how you change that list without a rebuild:
+
+```json
+{
+  "roles": [
+    { "id": "terminal", "disabled": true },
+    { "id": "mail-reader", "label": "Email" },
+    { "id": "audio", "types": ["audio/mpeg", "audio/flac", "audio/ogg"] },
+    { "id": "school", "label": "School work",
+      "types": ["application/vnd.oasis.opendocument.text"],
+      "category": "Education", "guess": ["libreoffice"] }
+  ]
+}
+```
+
+An entry whose `id` names a built-in row **patches** it, and every field you
+leave out keeps that row's answer — so renaming or hiding a bundle never makes
+you retype its types. An `id` nobody knows **adds** a row. Listed rows come
+first, in the order you listed them, and the rest follow in their default order,
+which is also how the panel is re-ordered.
+
+| field | meaning |
+|---|---|
+| `id` | required; the row's stable name, and the key a built-in row is patched by |
+| `label` | the button's text; a new row is named from its id (`school` → "School") |
+| `types` | the whole bundle in write order — it **replaces** the built-in list |
+| `category` | the XDG category that ranks candidates for the role ("AudioVideo") |
+| `categories` | what a newly registered entry gets written; defaults to `category` |
+| `urls` | the app receives a URI, so its `Exec` needs `%u` (browser, mail, calendar) |
+| `xfce` | the Xfce `helpers.rc` key this row may write (F11) |
+| `guess` | name fragments that pre-tick the row in the register wizard |
+| `disabled` | `true` → no button; the types still know which role they belong to |
+
+An empty value means "not said", not "clear it": `"label": ""` keeps the
+built-in label and `"types": []` keeps the built-in bundle — because a patch
+that inherits everything it does not mention is what makes relabelling cheap.
+`disabled` and `urls` are the two keys that can say *no* (`urls` needs a real
+`false`, since it inherits from the row it patches).
+
+A bundle answers the `%u`-or-`%F` question once, because it is written into one
+`Exec` line: a mixed row like Calendar (`x-scheme-handler/webcal` plus
+`text/calendar`) is a URL role, so its entry gets `%u`, and a file type in a URL
+row follows the row. That is also why `x-scheme-handler/trash` and
+`x-scheme-handler/term` stay `%F` — their rows say so.
+
+Two rules worth knowing before the first edit. A type listed in two rows belongs
+to **the row that comes first**, and zen-def says so on stderr — so put a narrow
+bundle before a broad one, and note that a row whose every type went to an
+earlier one loses its *button*. Every repair is printed once at startup, next to
+the settings verdict, and the merged table is never written back: a zoom keypress
+saves the three lines you typed, not the twelve rows zen-def derived from them.
+A key zen-def does not recognise inside a `roles` entry is named at startup too,
+because the next settings rewrite drops it — spell the key from the table above.
+A new list needs a restart, which is the same contract `theme` has.
+
+The four bundles the desktop panels have and §5.2 did not — Audio, Archives,
+Calendar, Code — are in the built-in table, so most people will use `roles` to
+rename, hide, re-order or re-bundle rather than to fill a gap. Routing a
+terminal is the one place a panel and a DE disagree: `x-scheme-handler/term` is
+what zen-def writes, because this tool's contract is `mimeapps.list`, while KDE
+reads `kdeglobals` and Xfce reads `helpers.rc` (which is why the wizard offers
+the Xfce helper for it and nothing else).
 
 The file is looked for in the portable order: next to the executable, then the
 working directory (which is the repository root when you run

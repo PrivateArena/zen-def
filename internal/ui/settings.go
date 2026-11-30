@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"zen-def/internal/config"
+	"zen-def/internal/mime"
 	"zen-def/internal/xdg"
 )
 
@@ -191,4 +192,149 @@ func darkWord(dark bool) string {
 		return "dark"
 	}
 	return "light"
+}
+
+// ------------------------------------------------------- the role table ---
+
+// buildRoles resolves the Common-tasks table from the settings that were just
+// read. It is called once, at startup, because the table is what every role
+// question is asked of; "roles: audio" in the file therefore needs a restart,
+// which is the same contract "theme" has.
+func (m *Model) buildRoles() {
+	t, notes := mime.NewRoleTable(rolesFromConfig(m.set.cfg))
+	m.roles = t
+	m.setNotes = append(m.setNotes, notes...)
+}
+
+// roleTable is the Model's table, or the built-in one for a Model that never
+// loaded settings (a zero-value Model in a test is allowed to ask).
+func (m *Model) roleTable() *mime.RoleTable {
+	if m.roles == nil {
+		return mime.DefaultRoleTable()
+	}
+	return m.roles
+}
+
+// rolesFromConfig merges the settings file's "roles" list over the built-in
+// rows and returns the rows in strip order.
+//
+// The rule is the one that makes both jobs doable with one list:
+//
+//   - an entry whose id names a built-in row PATCHES it, field by field; an
+//     omitted field keeps the built-in's answer, so relabelling or hiding a row
+//     never forces the user to retype its bundle of types. Types are the one
+//     exception: `types` REPLACES the bundle, because re-bundling is the point
+//     of editing the list; `disabled` likewise always says exactly what it is
+//     told;
+//   - an entry whose id is new ADDS a row, labelled from the id when the file
+//     said no label ("code-python" → "Code python");
+//   - the merged rows come first, in the order the file listed them, and the
+//     built-ins nobody mentioned follow in their default order — which is how
+//     the strip gets re-ordered as well as extended.
+//
+// Nothing here refuses a bad row: NewRoleTable repairs, drops and reports, so
+// the same rules apply to a hand-built table in a test.
+func rolesFromConfig(cfg config.Config) []mime.RoleDef {
+	defs := mime.DefaultRoles()
+	at := map[mime.Role]int{}
+	for i, d := range defs {
+		at[d.Role] = i
+	}
+	out := make([]mime.RoleDef, 0, len(defs)+len(cfg.Roles))
+	listed := map[mime.Role]bool{}
+	for _, c := range cfg.Roles {
+		id := mime.Role(strings.ToLower(strings.TrimSpace(c.ID)))
+		if id == "" {
+			out = append(out, mime.RoleDef{}) // the file's empty id: NewRoleTable notes it
+			continue
+		}
+		base, known := mime.RoleDef{Role: id, Label: humanRole(id)}, false
+		if i, ok := at[id]; ok {
+			// A patch starts from the built-in row, so every field the file left
+			// out keeps the answer it already had.
+			base, known = defs[i], true
+		}
+		d := patchRole(base, c, known)
+		listed[id] = true
+		out = append(out, d)
+	}
+	for _, d := range defs {
+		if !listed[d.Role] {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// patchRole applies one settings entry to the row it patches. A field the file
+// did not mention keeps the row it started from, which is the difference
+// between "relabel Mail" and "relabel Mail and lose text/rfc822-headers".
+func patchRole(d mime.RoleDef, c config.Role, known bool) mime.RoleDef {
+	d.Role = mime.Role(strings.ToLower(strings.TrimSpace(c.ID)))
+	if l := strings.TrimSpace(c.Label); l != "" {
+		d.Label = l
+	}
+	if len(c.Types) > 0 {
+		ts := make([]mime.Type, 0, len(c.Types))
+		for _, t := range c.Types {
+			ts = append(ts, mime.Type(strings.TrimSpace(t)))
+		}
+		d.Types = ts
+	}
+	if c.Category != "" {
+		d.Category = c.Category
+	}
+	if len(c.Categories) > 0 {
+		d.Categories = append([]string(nil), c.Categories...)
+	}
+	if c.URLs != nil {
+		d.URLs = *c.URLs
+	}
+	if c.Xfce != "" {
+		d.Xfce = c.Xfce
+	}
+	if len(c.Guess) > 0 {
+		d.Guess = append([]string(nil), c.Guess...)
+	}
+	// A new row has nothing inherited to protect: without a category hint of
+	// its own, one guessed from its types is worth having, so that a bundle of
+	// audio/* still ranks audio players first. "known == false" is the guard.
+	if !known && d.Category == "" {
+		d.Category = guessCategory(d.Types)
+	}
+	d.Disabled = c.Disabled
+	return d
+}
+
+// humanRole is the label of a role the file invented: "pdf-reader" reads as
+// "Pdf reader" rather than the raw key, and an id like "school work" survives
+// its own spaces.
+func humanRole(r mime.Role) string {
+	s := strings.TrimSpace(string(r))
+	if s == "" {
+		return s
+	}
+	s = strings.NewReplacer("-", " ", "_", " ").Replace(s)
+	runes := []rune(s)
+	runes[0] = []rune(strings.ToUpper(string(runes[0])))[0]
+	return string(runes)
+}
+
+// guessCategory is the XDG category of a bundle nobody described: the class of
+// its first type. It is a hint for candidate ordering and nothing else, so the
+// first type — which the strip also selects first — is the honest thing to ask.
+func guessCategory(types []mime.Type) string {
+	if len(types) == 0 {
+		return ""
+	}
+	top := strings.SplitN(string(mime.Normalize(types[0])), "/", 2)[0]
+	switch top {
+	case "audio", "video":
+		return "AudioVideo"
+	case "image":
+		return "Graphics"
+	case "text", "application":
+		return "Utility"
+	}
+	return "" // a scheme handler, or a class no XDG category describes
 }

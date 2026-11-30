@@ -380,8 +380,8 @@ func TestCandidateOrderRoleThenDeclaresThenRestThenDead(t *testing.T) {
 	if d.Candidates[0].ID != "org.kde.kate.desktop" {
 		t.Errorf("first candidate = %s, want the TextEditor-role app first", d.Candidates[0].ID)
 	}
-	if !hasBadge(d.Candidates[0].Badges, "role: text-editor") {
-		t.Errorf("candidate 0 badges = %v, want the role hint", d.Candidates[0].Badges)
+	if !hasBadge(d.Candidates[0].Badges, "role: Text editor (text-editor)") {
+		t.Errorf("candidate 0 badges = %v, want the role hint by row name and id", d.Candidates[0].Badges)
 	}
 	if d.Candidates[1].ID != "miniapp.desktop" {
 		t.Errorf("second candidate = %s, want the app that declares text/plain", d.Candidates[1].ID)
