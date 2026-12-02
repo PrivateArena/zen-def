@@ -36,6 +36,20 @@ make demo-rooted  # the real app over testdata/root-fixture — your own registr
                   # fresh clone needs that sibling checkout — see the Makefile note)
 ```
 
+## Install
+
+`make install-user` puts the binary in `~/.local/bin`, the launcher entry in
+`$XDG_DATA_HOME/applications`, and `assets/icons/hicolor` in `$XDG_DATA_HOME/icons`
+— which is what makes `Icon=zen-def` resolve in a menu, next to the `_NET_WM_ICON`
+the running window publishes by itself. `make install PREFIX=/usr DESTDIR=…` does
+the same three trees system-wide. Xfce caches icon themes: a panel that keeps the
+old face wants a re-login, not another install.
+
+The mark is `assets/icons/build.py`, not a file to paint over — `make icons`
+re-derives the SVG, the theme tree, the `.ico`, the `.icns` and the rasters the
+binary embeds, and `make icons-check` fails if what is committed is not what it
+produces.
+
 ## Configure
 
 `config.json` — text zoom, wheel speed, palette, the Common-task bundles, and

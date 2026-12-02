@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Bundle template for a Gio frontend. The icon is a build-time artifact here: macOS
+  gives a client no property to publish one through, so the Dock reads the name of
+  an .icns out of CFBundleIconFile and a bare binary can never carry its own face.
+
+  Replace __VERSION__ when assembling (a version stamp, nothing else is derived
+  from it) and keep the executable name equal to whatever your updater looks for
+  inside a bundle: it is a different string from the application id on purpose -
+  zen-def names the icon and the launcher, zen-def names the product.
+  LSUIElement stays unset on purpose: setting it hides the Dock tile this is for.
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>zen-def</string>
+	<key>CFBundleIconFile</key>
+	<string>zen-def</string>
+	<key>CFBundleIdentifier</key>
+	<string>zen-def.desktop</string>
+	<key>CFBundleName</key>
+	<string>zen-def</string>
+	<key>CFBundleDisplayName</key>
+	<string>zen-def</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>__VERSION__</string>
+	<key>CFBundleVersion</key>
+	<string>__VERSION__</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+</dict>
+</plist>

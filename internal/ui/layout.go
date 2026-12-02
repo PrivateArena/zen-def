@@ -6,6 +6,7 @@ import (
 	"image/color"
 
 	"gioui.org/app"
+	"gioui.org/io/event"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -25,6 +26,13 @@ type UI struct {
 	m     *Model
 	ops   op.Ops
 	icons *iconCache
+	// onEvent sees every event the loop reads, before the frame acts on it. The
+	// queue has exactly ONE reader, so a second goroutine that wanted the
+	// toolkit's window handle would steal frames from here; the process owner
+	// installs its window-manager policy as an observer instead (cmd/zen-def
+	// publishes the icon from the X11 view event that way). nil on every build
+	// that has nothing to watch for.
+	onEvent func(event.Event)
 	// pal is the colour set the window is currently drawn with, refreshed once
 	// per frame from the model's decision (Model.ThemeName) and handed to every
 	// widget so no drawing code has to ask which theme it is or why.
@@ -62,6 +70,12 @@ func New(win *app.Window, th *material.Theme, m *Model) *UI {
 	u.syncTheme()
 	return u
 }
+
+// OnEvent installs the frame's observer of the raw event stream, called once per
+// event before the frame reacts to it. The frame pumps events and draws; what the
+// desktop does with a window id is none of its business, so the command that
+// owns the process decides that. Set it before Loop.
+func (u *UI) OnEvent(f func(event.Event)) { u.onEvent = f }
 
 // propagate gives every widget the set of decisions it will draw with: the
 // colours, and the rhythm. Called when the frame's scheme changes, never per
@@ -124,7 +138,11 @@ func zoomedMetric(m unit.Metric, k float64) unit.Metric {
 // Event call and the loop ends at DestroyEvent.
 func (u *UI) Loop() error {
 	for {
-		switch e := u.win.Event().(type) {
+		e := u.win.Event()
+		if u.onEvent != nil {
+			u.onEvent(e)
+		}
+		switch e := e.(type) {
 		case app.ViewEvent:
 			// The GPU view exists; nothing to build because Gio renders the
 			// ops we hand to e.Frame. One repaint gets the first frame out.

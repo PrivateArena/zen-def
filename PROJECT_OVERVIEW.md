@@ -79,7 +79,10 @@ same line there too. It never writes it quietly, and never deletes it.
 
 * **No subprocesses.** Nothing in the program runs `gio`, `xdg-mime`, `zenity`
   or a file manager; `os/exec` appears only in `_test.go`, and `./check-gates.sh`
-  enforces it alias-aware, not by literal grep (`make gates`). The path chooser
+  enforces it alias-aware, not by literal grep (`make gates`). The one thing it
+  opens besides a file is a connection **of its own** to the X server, to write
+  its window's icon property (`internal/wmicon`) — a socket, not a child process,
+  and it never touches Gio's display or its error handler. The path chooser
   is its own directory browser — a modal of its own, which any field can open
   by naming itself in `browseTargets`.
 * **No system-directory writes.** Everything lands in `$XDG_CONFIG_HOME` and
@@ -344,11 +347,18 @@ Gio window (app.Window) -> ui.UI.Loop/Layout -> ui.Model (all state + use-cases)
            -> mime.DB (shared-mime-info + globs)     [read-only]
            -> desktop.Catalog / IconIndex / Render    [read + render bytes]
            -> mimeapps.View (merged registries) -> mimeapps.Plan -> mimeapps.ApplyAll -> Receipt
+  appicon.Rasters (embedded PNGs) -> wmicon.Set -> _NET_WM_ICON   [the window's own face, X11 only]
 ```
 
 ## File Tree
 ```
-cmd/zen-def/main.go                       only main package: xdg.Load -> config.Load (the one read) -> ui.NewModel -> ui.Loop
+cmd/zen-def/main.go                       only main package: AppID, xdg.Load -> config.Load (the one read) -> ui.NewModel -> ui.Loop, and the icon publisher
+cmd/zen-def/iconview_x11.go + _other.go   takes the X11 window id from the view event; the always-false twin elsewhere
+cmd/zen-def/iconchain_test.go             the name chain: AppID, the entry, the theme tree, the two containers
+cmd/zen-def/winres_test.go                reads the .syso back: the group icon Gio loads must be numbered 1
+cmd/zen-def/icon_windows_amd64.syso       `make icon-syso` (rsrc), committed — a cross build needs no Windows
+internal/wmicon/                          wmicon.go wmicon_x11.go wmicon_stub.go cards_test.go — the _NET_WM_ICON bridge: card packing,
+                                                       budgets, a connection of its own, and the answer where X11 is not linked
 internal/xdg/                             xdg.go layers.go theme.go modes.go   Env, layer read order, dark/light, the created-file permissions
 internal/mime/                            db.go globs.go lookup.go roles.go sniff.go
 internal/desktop/                         entry.go catalog.go icon.go render.go keys.go
@@ -367,9 +377,14 @@ internal/ui/density.go                    the two rhythms behind `ui_density` (n
 internal/ui/entrydialogs.go preview.go    wizard card, plan preview card, editor, removal card
 internal/ui/appearance.go icons.go keys.go scroll.go settings.go   palettes, the theme_colors
                                                        patch, icon cache, shortcuts, zoom, density
+assets/icons/build.py                     THE MARK as numbers: DOC/LINES/SEAL/PERSON + layers(); everything beside it is generated
+assets/icons/zen-def.svg .ico .icns       the scalable icon, the Windows container, the macOS container
+assets/icons/hicolor/                     nine rasters + the scalable slot the install targets copy into the theme
+assets/icons/appicon/                     app-<S>.png and the //go:embed package the bridge and the installers read
+assets/icons/linux/zen-def.desktop        the launcher entry — its FILE NAME is the application id
+assets/icons/macos/Info.plist             CFBundleIconFile = zen-def, for whoever assembles the bundle
 config.json                               this checkout's settings (gitignored: the app's own save target when run from the tree)
 testdata/                                 root-fixture FS, golden .list/.desktop, conf + oracle fixtures
-packaging/                                zen-def.desktop, zen-def.svg
 check-gates.sh                            the two gates, alias-aware + the selftest that checks the checker
 config.json.example                       every settings key, at its shipped default
 ```
@@ -378,7 +393,9 @@ config.json.example                       every settings key, at its shipped def
 
 | File / Module | Role | LOC | Key Exports (with signatures) |
 |---|---|---|---|
-| cmd/zen-def/main.go | Entry point; the ONE `config.Load` of the process (the Model and the window geometry get the same values), builds Env, wires Model to the Gio loop; exits with a message, never a panic | ~107 | `main()`, `run() error` |
+| cmd/zen-def/main.go | Entry point; the ONE `config.Load` of the process (the Model and the window geometry get the same values), builds Env, wires Model to the Gio loop, pins the application id before any window exists and publishes the window icon when the X11 id arrives; exits with a message, never a panic | ~183 | `AppID` (the one name the whole icon chain starts from), `main()`, `run() error`, `iconPublisher() func(event.Event)`, `publishWindowIcon(window uintptr)` |
+| internal/wmicon/wmicon.go | The portable half of the window-icon bridge: packs the rasters into the `_NET_WM_ICON` payload and decides what is publishable; no X, no cgo, testable anywhere | ~118 | `Supported() bool`, `Set(window uintptr, rasters [][]byte) error`, `Cards(rasters [][]byte) ([]uint32, error)`, `ErrUnsupported`, `ErrNoDisplay`, `ErrNoRaster`, `MaxEdge`, `MaxWords` |
+| internal/wmicon/wmicon_x11.go (+ `wmicon_stub.go`) | The X11 half: opens a connection of its own (never Gio's), chains foreign X errors to the previous handler, writes the property and never restores the handler it replaced. The stub is the exact negation of its build tag and answers `supported = false` | ~137 | `supported`, `publish(window uintptr, cards []uint32) error` |
 | internal/xdg/xdg.go | Resolves `$XDG_*`/HOME into a rooted `Env`; every path in the app comes from here | ~273 | `Load() Env`, `LoadUnder(root string) Env`, `FromEnvLookup(getenv func(string) string, home string, current []string) Env`, `(Env) Valid() bool`, `(Env) ResolvePath(p string) string` |
 | internal/xdg/layers.go | The XDG layer model: registry read/write order (the `registrySteps` table is the one owner of precedence), shadow files, Applications/Mime/Icon dirs, locale ladder | ~574 | `RegistryPath(dir, desktopPart string) string`, `ShadowName(desktopPart string) string`, `ShadowGlob() string`, `(Env) RegistryLayers() []Layer`, `(Env) RegistryWriteTarget() string`, `(Env) ShadowRegistries() []Shadow`, `(Env) WinningShadow() (Shadow, bool)`, `(Env) EffectiveWriteTargets() []string`, `(Env) ApplicationsDirs() []Layer`, `(Env) IconDirsTheme(theme string) []string`, `(Env) HasIconTheme(theme string) bool`, `(Env) LocaleCandidates() []string` |
 | internal/xdg/theme.go | Detects desktop dark/light from KDE/GTK/XFCE settings files, with caller-supplied extra files and an undetected fallback | ~391 | `(Env) ColourScheme() string`, `(Env) ProbeColour(o ColourOptions) ColourProbe`, `(Env) settingValues(path string, keys []string) []string`, `classify(name string) string` |
@@ -403,7 +420,9 @@ config.json.example                       every settings key, at its shipped def
 | internal/ui/appmodel.go | Applications tab state + role strip + `mimeinfo.cache` staleness/rebuild + `%k`/`%u` patch offers | ~867 | `(Model) AppRows() []AppRow`, `(Model) buildAppDetail(id string) *AppDetail`, `(Model) CanEditApp() bool`, `(Model) BeginRebuild() error`, `(Model) Roles() []RoleEntry`, `(Model) ChooseRole(r mime.Role)`, `(Model) WantsURLs() bool`, `(Model) addPatchExec(p *mimeapps.Plan, id string) error` |
 | internal/ui/entryops.go | The three entry use-cases: wizard (register binary — its steps are the `wizardSteps` table), structured editor, removal — each builds a plan, writes nothing until Confirm | ~1659 | `(Model) BeginWizard()`, `(Model) WizardSetBinary(p string)`, `(Model) WizardSetIcon(value string)`, `(Model) WizardPickIconGuess(i int)`, `(Model) WizardNoIcon(on bool)`, `iconModeFor(value string) string`, `(Model) BuildWizardPlan()`, `(Model) WizardApply() error`, `(Model) BeginEdit(id string) error`, `(Model) BuildEditPlan()`, `(Model) BeginRemove(id string) error`, `(Model) BuildRemovePlan()`, `(Model) applyPlan(p *mimeapps.Plan) error` |
 | internal/ui/entrydialogs.go | Gio cards for wizard (4 steps incl. byte preview), editor, removal | ~806 | `newWizardDialog() *wizardDialog`, `(wizardDialog) Layout(gtx, th, m *Model, icons *iconCache) layout.Dimensions`, `(wizardDialog) step1Widgets/step2/step3/step4(...) []layout.Widget`, `(editorDialog) Layout(gtx, th, m) layout.Dimensions`, `syncField(gtx, th, ed, shown, value, hint, onInput) layout.Dimensions` |
-| internal/ui/layout.go | Frame owner: theme and density propagation, header, banners, tab switch, dialog overlay, status bar | ~390 | `New(win *app.Window, th *material.Theme, m *Model) *UI`, `(UI) Loop() error`, `(UI) Layout(gtx) layout.Dimensions`, `(UI) syncTheme()`, `(UI) propagate(p pal, d density)`, `(UI) style() (pal, density)`, `zoomedMetric(m unit.Metric, k float64) unit.Metric` |
+| internal/ui/layout.go | Frame owner: theme and density propagation, header, banners, tab switch, dialog overlay, status bar — and the ONLY reader of the window's event queue, which is why the process owner's window-manager policy rides in as an observer | ~422 | `New(win *app.Window, th *material.Theme, m *Model) *UI`, `(UI) Loop() error`, `(UI) OnEvent(f func(event.Event))`, `(UI) Layout(gtx) layout.Dimensions`, `(UI) syncTheme()`, `(UI) propagate(p pal, d density)`, `(UI) style() (pal, density)`, `zoomedMetric(m unit.Metric, k float64) unit.Metric` |
+| assets/icons/build.py | The application's own mark, as numbers, and the only writer of every artifact under `assets/icons/`: the scalable SVG, the hicolor tree, the `.ico`, the `.icns` and the embedded rasters. Nothing there is edited by hand | ~557 | `APP_ID`, `DOC`/`LINES`/`SEAL`/`PERSON`, `MARKS`, `layers(mark)`, `--out`/`--only`/`--sizes`/`--preview` |
+| assets/icons/appicon/appicon.go | The embedded half of the icon chain: the rasters the generator wrote, in the binary, so the window manager gets a face before a single file is installed | ~84 | `App`, `Sizes(mark string) []int`, `PNG(mark string, size int) []byte`, `Rasters(mark string) [][]byte` |
 | internal/ui/types.go | Types tab widgets: role strip (flowed rows), search bar, list, detail pane, button bar | ~738 | `(typesTab) Layout(gtx, th, m *Model, icons *iconCache) layout.Dimensions`, `(typesTab) roleStrip(gtx, th, m *Model) layout.Dimensions`, `(typesTab) roleChip(gtx, th, r RoleEntry, active bool)`, `measureWidths(gtx, ws []layout.Widget) []int`, `(typesTab) candidate(...)` |
 | internal/ui/apps.go | Applications tab widgets: filter bar, list rows with badges, detail column with Edit/Remove/Reveal | ~327 | `(appsTab) Layout(gtx, th, m *Model, icons *iconCache) layout.Dimensions`, `(appsTab) bar(...)`, `(appsTab) detailCol(...)` |
 | internal/ui/preview.go | The plan-preview card: sentence, per-file diff, warnings, "N files" confirm button | ~258 | `(preview) Layout(gtx, th, m *Model) layout.Dimensions`, `warningRow(gtx, th, p pal, w mimeapps.Warning) layout.Dimensions` |
@@ -422,6 +441,7 @@ config.json.example                       every settings key, at its shipped def
 | File | Called by / calls | Why it's central |
 |---|---|---|
 | internal/ui/model.go | called by `cmd/zen-def/main.go` and every other file of `internal/ui`; calls `mime.Load`, `mimeapps.Merge`, and (through its async loaders) `desktop.Catalog` | Every tab, dialog and write goes through `Model` |
+| assets/icons/appicon + internal/wmicon | called only by `cmd/zen-def/main.go`; appicon reads the rasters `assets/icons/build.py` wrote, wmicon writes only one X property | The window's own face, and the name chain behind it (`AppID` → entry file name → `StartupWMClass` → `Icon=` → theme → containers) that no compiler reads and three tests do |
 | internal/mime/db.go | called by `desktop/catalog.go`, `desktop/entry.go`, `desktop/render.go`, `mimeapps/{document,layers,plan,receipt}.go`, most `ui` files; calls `xdg.MimeDirs` | The type universe, the alias/`Canonical` table and the search index the whole UI lists from |
 | internal/xdg/layers.go | called by `mime/db.go`, `mimeapps/layers.go`, `mimeapps/plan.go`, `desktop/catalog.go`, `ui/model.go` | Decides read order (`registrySteps`), write target and shadow files (`ShadowName`/`ShadowGlob`/`WinningShadow`) — the correctness root |
 | internal/mimeapps/plan.go | called by `ui/model.go`, `ui/appmodel.go`, `ui/entryops.go`; calls `xdg.WinningShadow`/`xdg.ShadowGlob` and the `Doc` editor | All mutations funnel into `Plan` before anything touches disk |
@@ -444,6 +464,12 @@ CONFIG cmd/zen-def/main.go reads config.json ONCE -> Model.applySettings (zoom, 
 ASYNC  Model.Start(notify) freezes a loadSnapshot (registry keys, role schemes,
        extra schemes, icon theme, the repaint callback) -> loaders post Msg ->
        Drain folds them into the next frame
+ICON   assets/icons/build.py (the mark) -> zen-def.svg -> hicolor/ + .ico + .icns + appicon/app-<S>.png
+       main.go: app.ID = AppID (WM_CLASS, app_id) -> the X11 view event, seen through
+                ui.UI.OnEvent -> wmicon.Set(appicon.Rasters(App)) -> _NET_WM_ICON
+                [X11 only, once per process, from a goroutine: an X round trip is not frame work]
+       installed hicolor/ + <AppID>.desktop -> the panel's tile and the menu's face
+                [Wayland has no property to publish, so there the two installed files ARE the icon]
 ```
 
 ## Key Architectural Patterns
@@ -458,7 +484,7 @@ ASYNC  Model.Start(notify) freezes a loadSnapshot (registry keys, role schemes,
 9. **A role is one row of data**: `mime.RoleDef` carries the label, the type bundle, the category hint, the wizard's `Categories=`, the guess fragments, the `%u` answer and the Xfce key for one Common task, and the `Model`'s `*mime.RoleTable` — the built-in rows patched by `config.json`'s `roles` list — is the only thing any of those questions is asked of. Adding a bundle therefore touches no Go switch, label map or order list, and a role defined in the settings file is indistinguishable from a shipped one.
 10. **Settings are stored, not interpreted**: `Config.Roles` keeps what the file said (`types` replaces, other omitted fields inherit; `urls` is a pointer so "false" is not "absent"), and `Save` writes that back, so a zoom keypress can never expand the user's three lines into the derived twelve rows.
 11. **Writes are ordered by increasing commitment**: `.desktop` → `mimeinfo.cache` → `mimeapps.list` → `helpers.rc`, so a failure part-way through leaves a state you can finish from, and the receipt says which file stopped it. Removing an entry reverses the first and last of those — the registry is cleaned first and the file is deleted last, because the delete is the only step you cannot undo. `internal/xdg/modes.go` supplies the mode each created file gets, and after any registry write the status line quotes what the merged registry answers *now*, never what the button intended.
-12. **A fact has one owner, and config.json patches it**: every recurring question is answered in exactly one table, predicate or path helper — `specKeys` in `internal/desktop/keys.go` (the whole `.desktop` key vocabulary: kind, render order, edited fields), `mime.RoleDef`/`RoleTable` (a Common task is one data row, headline and `%u` answer included), `registrySteps` in `internal/xdg/layers.go` (registry precedence is the table's row order), `internal/xdg/modes.go` (the permissions a created file gets), `desktop.IsID`/`HasFieldCode`, `xdg.ShadowName`/`ShadowGlob`, `ui.provenance`, `ui.wizardSteps`, `ui.browseTargets` (which field a path chooser feeds is one row: its caption, the dialog that must be open, where it starts, and who receives the pick), `ui.iconModeFor` (an absolute path is an icon file, anything else a theme name), `ui.loaders`, `ui.flowRows`, `ui.densityFor`. `config.json` never forks a code path: each key patches the *shipped default* the owner answers with when the pointer is nil, so the default stays a named constant and the behaviour stays one decision in one file.
+12. **A fact has one owner, and config.json patches it**: every recurring question is answered in exactly one table, predicate or path helper — `specKeys` in `internal/desktop/keys.go` (the whole `.desktop` key vocabulary: kind, render order, edited fields), `mime.RoleDef`/`RoleTable` (a Common task is one data row, headline and `%u` answer included), `registrySteps` in `internal/xdg/layers.go` (registry precedence is the table's row order), `internal/xdg/modes.go` (the permissions a created file gets), `desktop.IsID`/`HasFieldCode`, `xdg.ShadowName`/`ShadowGlob`, `ui.provenance`, `ui.wizardSteps`, `ui.browseTargets` (which field a path chooser feeds is one row: its caption, the dialog that must be open, where it starts, and who receives the pick), `ui.iconModeFor` (an absolute path is an icon file, anything else a theme name), `ui.loaders`, `ui.flowRows`, `ui.densityFor`, and `AppID` in `cmd/zen-def/main.go` with `assets/icons/build.py` behind it (one name for the window class, the entry and every artifact, one description of the mark). `config.json` never forks a code path: each key patches the *shipped default* the owner answers with when the pointer is nil, so the default stays a named constant and the behaviour stays one decision in one file.
 
 ## Read Triggers
 | If you need to... | Open these files |
@@ -468,6 +494,7 @@ ASYNC  Model.Start(notify) freezes a loadSnapshot (registry keys, role schemes,
 | Add or edit a role bundle (web-browser, audio, archives, …) — in the shipped table or in the settings file | internal/mime/roles.go (`RoleDef`, `DefaultRoles`, `NewRoleTable`, `Headline`), config.json (`roles`), internal/config/config.go (`Role`), internal/ui/settings.go (`rolesFromConfig`, `buildRoles`), internal/ui/appmodel.go (`rolesList`, `roleCoverage`, `rolePlan`, `ChooseRole`), internal/ui/types.go (`roleStrip`, `flowRows`) |
 | Change the "register an application" wizard steps | internal/ui/entryops.go (`wizardSteps`, `BeginWizard`, `WizardSetBinary`, `wizardTypes`, `BuildWizardPlan`, `wizardEntry`), internal/ui/entrydialogs.go (`step1Widgets`…`step4`) |
 | Give another field a Browse… button, or change where the chooser opens or what a pick means | internal/ui/pathbrowser.go (`browseTargets`, `browseTargetOf`, `Browser`, `pathBrowser.Layout`), internal/ui/entryops.go (`WizardSetIcon`, `WizardPickIconGuess`, `guessedIcon`), internal/ui/layout.go (`fileChooser`, the second overlay) |
+| Change zen-def's OWN icon — the mark, the size ladder, the name it installs under, or where the window id is picked up | assets/icons/build.py (`DOC`, `LINES`, `SEAL`, `PERSON`, `MARKS`, `layers`), assets/icons/appicon/appicon.go (the per-mark embed glob), cmd/zen-def/main.go (`AppID`, `iconPublisher`, the `go:generate` line), internal/ui/layout.go (`OnEvent`), Makefile (`icons`, `icons-check`, `icon-syso`, `install`, `install-user`) — pinned by cmd/zen-def/iconchain_test.go, assets/icons/appicon/appicon_test.go and cmd/zen-def/winres_test.go |
 | Add a `.desktop` key the editor understands, or fix a key lost on write | internal/desktop/keys.go (`specKeys`, `KeyKind`, `KeyOrder`, `EditedKeys`), internal/desktop/entry.go (`readEntry`, `splitKey`, `resolveLocalized`), internal/desktop/render.go (`RenderEntry`, `checkRepresentable`), internal/ui/entryops.go (`BuildEditPlan`, `cloneKeys`) |
 | Change what a plan checkbox defaults to (`add_added_associations`, `also_write_shadow`, `unset_dangling_on_remove`, `pin_customised_first`) | internal/config/config.go (the four `*bool` keys and their `…Default` constants), internal/ui/settings.go (`applySettings`, `PinsCustomised`, `UnsetDanglingDefault`), internal/ui/model.go (`addAssoc`, `alsoShadow`, `rowsFor`), internal/ui/entryops.go (`BeginRemove`) |
 | Point the dark-mode probe at another file, or answer for a desktop that answers nothing | internal/xdg/theme.go (`ProbeColour`, `ColourOptions`, `gtkSettingsFiles`, `settingValues`), internal/ui/settings.go (`probeColourScheme`), internal/config/config.go (`ThemeFiles`, `ThemeWhenUndetected`) |
@@ -514,6 +541,12 @@ ASYNC  Model.Start(notify) freezes a loadSnapshot (registry keys, role schemes,
 | `make race` | `go test -race ./...` — the async loads and the repaint callback under the race detector (timing tests relax under it) |
 | `make gates` | no-exec + single-writer invariant checks + `gate-selftest`, all via `./check-gates.sh` |
 | `make gate-selftest` | checks the checker: aliased imports, syscall traps, comment false positives |
+| `make icons` | re-derive every artifact under `assets/icons/` from the mark in `build.py` — and commit them, or the binary keeps embedding the old picture |
+| `make icons-preview` | the same run plus the dark/light contact sheet; the 16 px column is the one that decides |
+| `make icons-check` | regenerate into a scratch tree and diff bytes: the staleness check a clone cannot fake with mtimes |
+| `make icon-syso` | `go generate` the Windows resource from the `.ico` (needs `rsrc`); `winres_test.go` pins the id Gio loads |
+| `make install-user` | install for the running user — `~/.local/bin`, `$XDG_DATA_HOME/applications`, `$XDG_DATA_HOME/icons` — which is what makes the menu show the mark |
+| `make install [PREFIX=/usr] [DESTDIR=…]` | the same three trees system-wide, or staged for a package |
 | `make vet` / `make fmt` | `go vet ./...` / `go fmt ./...` |
 | `go test -race ./internal/... -count=1` | the repeat-one-run form of `make race` |
 | `make interop` | Oracle comparison vs `xdg-mime`, `gio`, `update-desktop-database` |

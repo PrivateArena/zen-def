@@ -7,6 +7,11 @@ Comment=See and change which application opens each file type, link and task
 Keywords=MIME;default;browser;mail;file type;association;desktop;
 Exec=zen-def
 Icon=zen-def
+# The name that pairs a running window to this entry: it must equal the app.ID
+# zen-def publishes (cmd/zen-def/appid.go), which is also what the icon files in
+# assets/icons are named for. Rename one without the other and the panel shows a
+# generic tile with no error anywhere to read.
+StartupWMClass=zen-def
 Terminal=false
 NoDisplay=false
 Categories=Settings;X-XFCE-SettingsDialog;
@@ -15,9 +20,9 @@ StartupNotify=false
 # and this key is what REMOVES it from that very dialog, so the old `false` hid
 # the one panel a default-applications editor belongs in.
 X-XFCE-SettingsDialog=true
-# TODO(packaging): there is no install/packaging target in the Makefile yet,
-# which is why Icon=zen-def resolves to nothing today. The step to add installs
-# three files: bin/zen-def to $(PREFIX)/bin, this file to
-# $(PREFIX)/share/applications/zen-def.desktop, and packaging/zen-def.svg to
-# $(PREFIX)/share/icons/hicolor/scalable/apps/zen-def.svg (then
-# `gtk-update-icon-cache`, or the theme index stays unaware of it).
+# Icon=zen-def resolves through the hicolor theme, which is what `make
+# install-user` (a per-user install, no root) or `make install` (DESTDIR/PREFIX,
+# system-wide) puts there, together with the binary and this entry. The rasters
+# and the scalable SVG are generated: the mark lives in assets/icons/build.py.
+# Xfce caches icon themes, so a panel that still shows the old face wants a
+# re-login, not a re-install.
