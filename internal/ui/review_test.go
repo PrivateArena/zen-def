@@ -25,17 +25,15 @@ func writeUserEntry(t *testing.T, f *fixture, id, body string) string {
 	return f.path(rel)
 }
 
-// walk the wizard to step 4, where the plan is built.
-func wizardToPreview(t *testing.T, m *Model) *Wizard {
+// wizardPlan is the preview block of the register card. Every setter rebuilds
+// the plan, so this only asks the model what it already says — and says it
+// loudly when the form is not plannable.
+func wizardPlan(t *testing.T, m *Model) *Wizard {
 	t.Helper()
-	for i := 1; i < 4; i++ {
-		if err := m.WizardNext(); err != nil {
-			t.Fatalf("step %d: %v", i, err)
-		}
-	}
+	m.BuildWizardPlan()
 	w := m.WizardData()
 	if w.Plan == nil {
-		t.Fatalf("no plan at step 4: %s", w.Err)
+		t.Fatalf("no plan: %s", w.Err)
 	}
 	return w
 }
@@ -120,7 +118,7 @@ func TestWizardCanonicalRewriteNarrowsTheCacheToo(t *testing.T) {
 		m.WizardToggleRole(r, false)
 	}
 	m.WizardToggleRole(mime.RoleTextEditor, true)
-	w = wizardToPreview(t, m)
+	w = wizardPlan(t, m)
 
 	cache := cacheBytes(t, w.Plan)
 	for _, gone := range []string{"text/html", "text/xml"} {
@@ -151,7 +149,7 @@ func TestWizardTypeIDAfterBinaryEditsInPlace(t *testing.T) {
 		t.Fatalf("typing the id lost the in-place target: edit=%v existing=%q", w.EditExisting, w.ExistingUser)
 	}
 	m.WizardToggleRole(mime.RoleWebBrowser, true)
-	w = wizardToPreview(t, m)
+	w = wizardPlan(t, m)
 	if got := writePaths(w.Plan.Writes)[0]; got != p {
 		t.Errorf("write #1 = %s, want the hand-made file %s", got, p)
 	}
@@ -190,7 +188,7 @@ func TestWizardTypedNewIDLeavesTheOriginalAlone(t *testing.T) {
 		t.Errorf("nothing says the original entry survives: %q", w.Collision)
 	}
 	m.WizardToggleRole(mime.RoleWebBrowser, true)
-	w = wizardToPreview(t, m)
+	w = wizardPlan(t, m)
 	for _, pth := range writePaths(w.Plan.Writes) {
 		if pth == p {
 			t.Errorf("the plan writes over the entry it said it would leave alone: %s", pth)
@@ -480,7 +478,7 @@ func TestWizardFieldCodeWarningAsksTheWholeSelection(t *testing.T) {
 	if len(types) < 2 || types[0] != mime.Type("text/plain") {
 		t.Fatalf("the selection must start with a type that wants %%F: %v", types)
 	}
-	w := wizardToPreview(t, m)
+	w := wizardPlan(t, m)
 	if !m.roleTable().WantsAny(types) {
 		t.Fatal("the premise is wrong: the selection wants no URL")
 	}

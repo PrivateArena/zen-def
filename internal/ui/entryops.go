@@ -23,11 +23,13 @@ import (
 
 // ---------------------------------------------------------------- the wizard ---
 
-// Wizard is the register-an-app dialog's whole state (§5.5's four steps).
+// Wizard is the register-an-app dialog's whole state. It is the structured
+// editor's twin: the same card, one use-case that starts from an empty form and
+// a binary instead of from a parsed entry. The four steps this used to walk are
+// now rows of one form (entryform.go), so everything below is filled from the
+// moment the dialog opens and the plan is rebuilt by every setter.
 type Wizard struct {
-	Step int // 1 binary · 2 name+icon · 3 types · 4 preview
-
-	// The binary step: the program.
+	// The program row.
 	Binary        string
 	BinaryProblem string // why the binary is not usable, "" when it is
 	BinaryOK      bool
@@ -38,8 +40,13 @@ type Wizard struct {
 	ExistingUser  string // the USER entry we would edit in place (path), "" none
 	EditExisting  bool   // Q2's default: keep the hand-made file, edit it
 
-	// The name-and-icon step.
-	Name string
+	// The identity rows.
+	Name    string
+	Comment string // the sentence a menu prints under the name
+	// CommentEdited is the comment's IDEdited: the field being empty is not the
+	// same fact as the field never having been answered, and only the second one
+	// may be filled in from the entry being edited in place.
+	CommentEdited bool
 	// Icon is the Icon= value we will write ("" = no icon). IconMode says how it
 	// was arrived at: "guess" is the untouched automatic choice, "file" an
 	// absolute path the user chose (a candidate row or the browser), "theme" a
@@ -50,11 +57,11 @@ type Wizard struct {
 	IconGuesses []string // GuessIcon candidates (F13): files first, theme name last
 	IconNote    string
 
-	// The types step.
+	// The types rows.
 	Roles      map[mime.Role]bool
 	OtherTypes string
 
-	// The preview step: the checkboxes and the plan.
+	// The options and the plan.
 	AddAssoc   bool
 	XfceHelper bool
 	XfceRole   mime.Role
@@ -72,13 +79,12 @@ func (w *Wizard) planWarnings() []mimeapps.Warning {
 	return w.Plan.Warnings
 }
 
-// BeginWizard opens the register dialog on step 1 with an empty form.
+// BeginWizard opens the register dialog with an empty form.
 func (m *Model) BeginWizard() {
 	if m.bodyBlocked() {
 		return // one dialog at a time; a dimmed control still has a hit area (MED 6)
 	}
 	m.wizard = &Wizard{
-		Step:       1,
 		IconMode:   "guess",
 		Roles:      map[mime.Role]bool{},
 		AddAssoc:   m.addAssoc,
@@ -90,8 +96,8 @@ func (m *Model) BeginWizard() {
 // WizardData is the open wizard, nil when it is closed.
 func (m *Model) WizardData() *Wizard { return m.wizard }
 
-// wizardBinary is step 1's answer ("" when the wizard is closed): the field the
-// program chooser starts from, and the icon chooser's fallback.
+// wizardBinary is the program row's answer ("" when the wizard is closed): the
+// field the program chooser starts from, and the icon chooser's fallback.
 func (m *Model) wizardBinary() string {
 	if w := m.wizard; w != nil {
 		return w.Binary
@@ -106,170 +112,33 @@ func (m *Model) WizardCancel() {
 	m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
 }
 
-// WizardBack steps back; from step 1 it closes the dialog.
-func (m *Model) WizardBack() {
+// wizardRefresh is the one place the register form's derived content is
+// re-decided. Every setter ends in it: the plan is live, so the preview block
+// under the fields always says what the final button would do right now — the
+// job the wizard's fourth step used to do, in the same card as the fields.
+func (m *Model) wizardRefresh() {
 	if m.wizard == nil {
 		return
 	}
-	if m.wizard.Step == 1 {
-		m.WizardCancel()
-		return
-	}
-	m.wizard.Step--
-	m.wizardRefresh()
+	m.BuildWizardPlan()
 }
 
-// wizardStep is one row of the wizard: its identity, the two sentences the
-// card prints, and what validates before the Next button advances. The table
-// below is the ONE owner of the step count — "step N of M", the footer's
-// Back/Next/Confirm rule and the preview step's plan build all read it, so
-// inserting a step is inserting one row, never editing six places.
-type wizardStep struct {
-	// id is what the dialog switches on: a name, not a bare number.
-	id string
-	// title completes the card caption ("step N of M: the title").
-	title string
-	// hint is the sentence under the caption.
-	hint string
-	// validate says why the step cannot be left yet (nil: the step is the
-	// preview — Next does nothing there, the Confirm button applies).
-	validate func(m *Model, w *Wizard) error
-}
-
-// The step identities. They are strings so a dialog, a test and the table can
-// name the same step without agreeing on a number.
-const (
-	stepBinary  = "binary"
-	stepName    = "name"
-	stepTypes   = "types"
-	stepPreview = "preview"
-)
-
-// wizardSteps is the register wizard, in order.
-var wizardSteps = []wizardStep{
-	{
-		id:    stepBinary,
-		title: "the program",
-		hint:  "Pick the executable. zen-def only checks that the file exists and has the executable bit — it never runs it.",
-		validate: func(m *Model, w *Wizard) error {
-			if !w.BinaryOK {
-				return fmt.Errorf("Pick an existing executable file first.")
-			}
-			return m.validateID(w.ID)
-		},
-	},
-	{
-		id:    stepName,
-		title: "name and icon",
-		hint:  "The name the menu will show, and the icon. The candidates below come from the program's own directory (F13).",
-		validate: func(m *Model, w *Wizard) error {
-			if strings.TrimSpace(w.Name) == "" {
-				return fmt.Errorf("The application needs a name.")
-			}
-			return nil
-		},
-	},
-	{
-		id:    stepTypes,
-		title: "which types",
-		hint:  "Tick the roles this program should take over. A URL role writes %u into Exec; a file role writes %F.",
-		validate: func(m *Model, w *Wizard) error {
-			if len(m.wizardTypes()) == 0 {
-				return fmt.Errorf("Tick at least one type, or name one under “other types”.")
-			}
-			return nil
-		},
-	},
-	{
-		id:    stepPreview,
-		title: "preview",
-		hint:  "Nothing has been written yet. This is exactly what the final button will put on disk.",
-		// No validate: the preview step is left by Confirm, not by Next.
-	},
-}
-
-// wizardStepAt is the step at the 1-based position n.
-func wizardStepAt(n int) (wizardStep, bool) {
-	if n < 1 || n > len(wizardSteps) {
-		return wizardStep{}, false
-	}
-	return wizardSteps[n-1], true
-}
-
-// wizardStepIsPreview says whether step n is the one that builds the plan and
-// offers Confirm — the dialog's "last" rule, read from the table.
-func wizardStepIsPreview(n int) bool {
-	st, ok := wizardStepAt(n)
-	return ok && st.id == stepPreview
-}
-
-// WizardStepHeading is the wizard card's caption for step n: which step, of
-// how many, called what.
-func (m *Model) WizardStepHeading(n int) string {
-	st, ok := wizardStepAt(n)
-	if !ok {
-		return "Register a portable app"
-	}
-	return "Register a portable app — step " + itoa(n) + " of " + itoa(len(wizardSteps)) + ": " + st.title
-}
-
-// WizardStepHint is the sentence under the card's caption.
-func (m *Model) WizardStepHint(n int) string {
-	st, ok := wizardStepAt(n)
-	if !ok {
-		return ""
-	}
-	return st.hint
-}
-
-// WizardNext validates the current step and advances. The last step is the
-// preview: Next there does nothing, the Confirm button applies.
-func (m *Model) WizardNext() error {
-	w := m.wizard
-	if w == nil {
-		return nil
-	}
-	st, ok := wizardStepAt(w.Step)
-	if !ok || st.validate == nil {
-		return nil // the preview step (or a nonsense index): Next does nothing
-	}
-	if err := st.validate(m, w); err != nil {
-		w.Err = err.Error()
-		return err
-	}
-	w.Err = ""
-	if w.Step < len(wizardSteps) {
-		w.Step++
-	}
-	m.wizardRefresh()
-	return nil
-}
-
-// wizardRefresh recomputes the derived content of the current step. It is the
-// one place the wizard's defaults are (re)decided, so a test can call any
-// setter and then read WizardData().
-func (m *Model) wizardRefresh() {
-	w := m.wizard
-	if w == nil {
-		return
-	}
-	w.Plan, w.PlanText, w.Err = nil, "", ""
-	if wizardStepIsPreview(w.Step) {
-		m.BuildWizardPlan()
-	}
-}
-
-// WizardSetBinary validates a binary path and derives everything step 1 owns:
-// the id, the collision warning, the existing user entry (Q2), the name, the
-// icon guesses and the guessed roles.
+// WizardSetBinary validates a program path and derives everything the program
+// row owns: the id, the collision warning, the existing user entry (Q2), the
+// name, the icon guesses and the guessed roles. The derivation lives in
+// wizardSetBinary so this wrapper can end in one refresh.
 func (m *Model) WizardSetBinary(p string) {
-	w := m.wizard
-	if w == nil || m.BrowseIsOpen() {
+	if m.wizard == nil || m.BrowseIsOpen() {
 		return // the chooser is a modal over this field
 	}
+	m.wizardSetBinary(p)
+	m.wizardRefresh()
+}
+
+func (m *Model) wizardSetBinary(p string) {
+	w := m.wizard
 	w.Binary = strings.TrimSpace(p)
 	w.BinaryOK, w.BinaryProblem = m.checkBinary(w.Binary)
-	w.Err = w.BinaryProblem
 	if !w.BinaryOK {
 		return
 	}
@@ -292,14 +161,10 @@ func (m *Model) WizardSetBinary(p string) {
 		if w.Collision == "" {
 			w.Collision = "A user entry already points at this binary: " + w.ID + " — editing it in place keeps everything zen-def did not write (Q2)."
 		}
-		// Step 2 starts from what the hand-made file SAYS, not from a prettier
+		// The row starts from what the hand-made file SAYS, not from a prettier
 		// guess at the binary's name: editing in place means the entry keeps
 		// its own identity unless the user changes it.
-		if w.Name == "" || w.Name == prettyName(w.Binary) {
-			if en, err := desktop.ReadEntryIn(m.env, w.ExistingUser); err == nil && en.Name != "" {
-				w.Name = en.Name
-			}
-		}
+		m.adoptEntryIdentity(w)
 	} else if w.Collision == "" {
 		w.Collision = m.idCollisionNote(w.ID)
 	}
@@ -316,7 +181,7 @@ func (m *Model) WizardSetBinary(p string) {
 }
 
 // checkBinary answers "is this a file we can register?" — existence plus the
-// executable bit (plan §5.5 step 1). It never runs the binary.
+// executable bit (plan §5.5, the program row). It never runs the binary.
 //
 // Under ZENDEF_ROOT the rooted path is tried first and the logical one second:
 // a fixture demo must still be able to register a real program on the host (the
@@ -388,7 +253,7 @@ func (m *Model) suggestID(binary string) (string, []string) {
 	return id, append(list, id)
 }
 
-// idCollisionNote is step 1's collision warning: the id exists, and where.
+// idCollisionNote is the id row's collision warning: the id exists, and where.
 func (m *Model) idCollisionNote(id string) string {
 	if id == "" {
 		return ""
@@ -407,9 +272,9 @@ func (m *Model) idCollisionNote(id string) string {
 	return fmt.Sprintf("%s already exists as %s (%s). Writing this id creates a user entry that SHADOWS it — the system file is never touched.", id, kind, a.SourcePath)
 }
 
-// resolveEditTarget answers Q2's question for the current step-1 state: which
-// existing user entry, if any, is this wizard editing in place? Every step-1
-// setter calls it, so the id, the "edit in place" checkbox and the path about
+// resolveEditTarget answers Q2's question for the form's current state: which
+// existing user entry, if any, is this wizard editing in place? Every setter on
+// the program rows calls it, so the id, the "edit in place" checkbox and the path about
 // to be written cannot disagree (review HIGH 2: setting the binary and then
 // typing an id used to leave EditExisting pointing at the previous file, which
 // wrote the merged hand-made entry out under a NEW name and left the original
@@ -474,20 +339,43 @@ func (m *Model) guessedIcon(cands []string) string {
 	return ""
 }
 
+// adoptEntryIdentity fills the name and description rows from the user entry
+// being edited in place, but only where the form still holds a guess: an entry
+// knows its own identity better than a name prettified from the binary, and the
+// same goes for the sentence a menu prints under it.
+func (m *Model) adoptEntryIdentity(w *Wizard) {
+	if !w.EditExisting || w.ExistingUser == "" {
+		return
+	}
+	en, err := desktop.ReadEntryIn(m.env, w.ExistingUser)
+	if err != nil {
+		return
+	}
+	if (w.Name == "" || w.Name == prettyName(w.Binary)) && en.Name != "" {
+		w.Name = en.Name
+	}
+	// The UNtranslated value, which is the one the field writes: seeding the row
+	// with a locale variant would move it into the base key on the next save.
+	if !w.CommentEdited && w.Comment == "" {
+		w.Comment = en.Keys["Comment"]
+	}
+}
+
 // WizardSetID is the id field. Typing it stops the automatic suggestion.
 func (m *Model) WizardSetID(id string) {
 	w := m.wizard
 	if w == nil || m.BrowseIsOpen() {
 		return // the chooser is a modal over this field
 	}
+	defer m.wizardRefresh()
 	w.ID, w.IDEdited = strings.TrimSpace(id), true
 	if err := m.validateID(w.ID); err != nil {
-		w.IDProblem, w.Err = err.Error(), err.Error()
+		w.IDProblem = err.Error()
 		return
 	}
-	w.IDProblem, w.Err = "", ""
-	// The order of the step-1 setters must not matter: resolve the edit target
-	// from scratch, then explain the result (HIGH 2).
+	w.IDProblem = ""
+	// The order of the program-row setters must not matter: resolve the edit
+	// target from scratch, then explain the result (HIGH 2).
 	m.resolveEditTarget(w)
 	switch {
 	case w.EditExisting && filepath.Base(w.ExistingUser) == w.ID:
@@ -495,11 +383,7 @@ func (m *Model) WizardSetID(id string) {
 	case w.Collision == "":
 		w.Collision = m.idCollisionNote(w.ID)
 	}
-	if w.EditExisting && (w.Name == "" || w.Name == prettyName(w.Binary)) {
-		if en, err := desktop.ReadEntryIn(m.env, w.ExistingUser); err == nil && en.Name != "" {
-			w.Name = en.Name
-		}
-	}
+	m.adoptEntryIdentity(w)
 }
 
 // WizardSetName is the name field.
@@ -508,9 +392,21 @@ func (m *Model) WizardSetName(s string) {
 		return // the chooser is a modal over this field
 	}
 	m.wizard.Name = s
+	m.wizardRefresh()
 }
 
-// WizardSetIcon is the ONE way an icon value changes: typed in step 2's field,
+// WizardSetComment is the description field: the sentence a menu prints under
+// the name, which is why an entry written without one looks blank.
+func (m *Model) WizardSetComment(s string) {
+	if m.wizard == nil || m.BrowseIsOpen() {
+		return
+	}
+	m.wizard.Comment = s
+	m.wizard.CommentEdited = true
+	m.wizardRefresh()
+}
+
+// WizardSetIcon is the ONE way an icon value changes: typed in the icon field,
 // clicked in the candidate list, or picked in the path chooser. What the value
 // IS — an icon file or a theme name — is `iconModeFor`'s answer, so no caller
 // has to know the rule and none can get it wrong.
@@ -519,6 +415,7 @@ func (m *Model) WizardSetIcon(value string) {
 	if w == nil || m.BrowseIsOpen() {
 		return // the chooser is a modal above this field
 	}
+	defer m.wizardRefresh()
 	w.Icon = strings.TrimSpace(value)
 	if w.Icon == "" {
 		// An emptied field is "no icon" by any other name, so the checkbox, the
@@ -534,7 +431,7 @@ func (m *Model) WizardSetIcon(value string) {
 	}
 }
 
-// WizardPickIconGuess is a click on one of step 2's candidate rows, named by
+// WizardPickIconGuess is a click on one of the candidate rows, named by
 // its INDEX: the row that was clicked becomes the icon. Every row used to
 // select candidate #1, which made the highlight look dead and every other icon
 // unreachable.
@@ -546,20 +443,21 @@ func (m *Model) WizardPickIconGuess(i int) {
 	m.WizardSetIcon(w.IconGuesses[i])
 }
 
-// WizardNoIcon is step 2's checkbox: on takes the icon away, off puts the
+// WizardNoIcon is the icon row's checkbox: on takes the icon away, off puts the
 // automatic guess back (and says so when there is nothing to guess).
 func (m *Model) WizardNoIcon(on bool) {
 	w := m.wizard
 	if w == nil || m.BrowseIsOpen() {
 		return
 	}
+	defer m.wizardRefresh()
 	if on {
 		w.Icon, w.IconMode = "", "none"
 		w.IconNote = "no icon: the app gets a letter badge"
 		return
 	}
-	// Back to the automatic choice: the state step 1 left behind, note included,
-	// and still a "guess", so editing the binary may improve it.
+	// Back to the automatic choice: the state the program row left behind, note
+	// included, and still a "guess", so editing the binary may improve it.
 	w.IconMode, w.IconNote = "guess", ""
 	w.Icon = m.guessedIcon(w.IconGuesses)
 }
@@ -574,7 +472,7 @@ func iconModeFor(value string) string {
 	return "theme"
 }
 
-// WizardToggleRole ticks one of step 3's role checkboxes.
+// WizardToggleRole ticks one of the type rows' role checkboxes.
 func (m *Model) WizardToggleRole(r mime.Role, on bool) {
 	w := m.wizard
 	if w == nil {
@@ -584,44 +482,52 @@ func (m *Model) WizardToggleRole(r mime.Role, on bool) {
 		w.Roles = map[mime.Role]bool{}
 	}
 	w.Roles[r] = on
+	m.wizardRefresh()
 }
 
-// WizardSetOtherTypes is step 3's free-text field.
+// WizardSetOtherTypes is the free-text types field.
 func (m *Model) WizardSetOtherTypes(s string) {
-	if m.wizard != nil && !m.BrowseIsOpen() {
-		m.wizard.OtherTypes = s
+	if m.wizard == nil || m.BrowseIsOpen() {
+		return
 	}
+	m.wizard.OtherTypes = s
+	m.wizardRefresh()
 }
 
 // WizardSetEditExisting is Q2's choice: keep and edit the hand-made user
 // entry, or write a canonical one.
 func (m *Model) WizardSetEditExisting(on bool) {
-	if m.wizard != nil {
-		m.wizard.EditExisting = on
+	if m.wizard == nil {
+		return
 	}
+	m.wizard.EditExisting = on
+	m.wizardRefresh()
 }
 
-// WizardSetAddAssoc / WizardSetXfceHelper / WizardSetAlsoShadow are step 4's
-// checkboxes. The Xfce one only exists when the session is Xfce (F11, D8).
+// WizardSetAddAssoc / WizardSetXfceHelper / WizardSetAlsoShadow are the options
+// above the preview. The Xfce one only exists when the session is Xfce (F11, D8).
 func (m *Model) WizardSetAddAssoc(on bool) {
-	if m.wizard != nil {
-		m.wizard.AddAssoc = on
-		m.BuildWizardPlan()
+	if m.wizard == nil {
+		return
 	}
+	m.wizard.AddAssoc = on
+	m.BuildWizardPlan()
 }
 
 func (m *Model) WizardSetXfceHelper(on bool) {
-	if m.wizard != nil {
-		m.wizard.XfceHelper = on
-		m.BuildWizardPlan()
+	if m.wizard == nil {
+		return
 	}
+	m.wizard.XfceHelper = on
+	m.BuildWizardPlan()
 }
 
 func (m *Model) WizardSetAlsoShadow(on bool) {
-	if m.wizard != nil {
-		m.wizard.AlsoShadow = on
-		m.BuildWizardPlan()
+	if m.wizard == nil {
+		return
 	}
+	m.wizard.AlsoShadow = on
+	m.BuildWizardPlan()
 }
 
 // XfceAvailable reports whether the session is an Xfce one, which is the only
@@ -635,7 +541,7 @@ func (m *Model) XfceAvailable() bool {
 	return false
 }
 
-// wizardTypes is step 3's answer: the role types plus the free-text ones,
+// wizardTypes is the types answer: the role types plus the free-text ones,
 // normalised, deduplicated, in a stable order.
 func (m *Model) wizardTypes() []mime.Type {
 	w := m.wizard
@@ -712,7 +618,7 @@ func parseTypeList(s string) []mime.Type {
 // icon/role guessing and is what a newly registered entry gets written
 // (§1's example), so a row the settings file invented contributes exactly the
 // categories the file named — and nothing the eight Go switches used to guess.
-// The offered rows only: a disabled row has no checkbox in step 3, so it can
+// The offered rows only: a disabled row has no checkbox in the form, so it can
 // never be ticked and must not sneak categories into the entry.
 func (m *Model) categoriesFor(roles map[mime.Role]bool) string {
 	if len(roles) == 0 {
@@ -751,7 +657,7 @@ func (m *Model) roleForWizard(roles map[mime.Role]bool) mime.Role {
 	return ""
 }
 
-// guessRoles is step 3's pre-tick: the binary's name matched against the table's
+// guessRoles is the form's pre-tick: the binary's name matched against the table's
 // Guess column, then the guessed categories matched against its Categories
 // column. Each signal picks ONE row per match — the first row in table order
 // that claims the name or the category — because a tick adds a whole bundle of
@@ -812,22 +718,39 @@ func prettyName(binary string) string {
 	return strings.Join(out, " ")
 }
 
-// BuildWizardPlan is step 4: the exact bytes, in the commitment order, and the
-// text the dialog prints. It is called by Next(3→4) and by every checkbox, and
-// it writes nothing.
+// BuildWizardPlan is the preview block: the exact bytes, in the commitment
+// order, and the text the dialog prints. Every change to the form ends here, so
+// what is on screen is what the final button would write. It writes nothing.
 func (m *Model) BuildWizardPlan() {
 	w := m.wizard
-	if w == nil || !w.BinaryOK {
+	if w == nil {
 		return
 	}
 	w.Plan, w.PlanText, w.Err = nil, "", ""
+	// Whichever plan is on file is no longer the one this form describes: a plan
+	// that outlives the fields it was built from would keep being counted by the
+	// shadow sentence and quoted by the status line.
+	m.plan, m.planSet, m.planKind = nil, false, planNone
+	// Which role would want the Xfce helper is the tick list's answer, not the
+	// plan's: the option row is drawn from this, and a half-typed form must not
+	// advertise a helper for a plan it no longer has.
+	w.XfceRole = m.roleForWizard(w.Roles)
+	if !w.BinaryOK {
+		// Nothing to plan yet, and the program row already prints why: an error
+		// line here would shout at a form nobody has filled in.
+		return
+	}
 	if err := m.validateID(w.ID); err != nil {
 		w.Err = err.Error()
 		return
 	}
+	if strings.TrimSpace(w.Name) == "" {
+		w.Err = "The entry needs a Name."
+		return
+	}
 	types := m.wizardTypes()
 	if len(types) == 0 {
-		w.Err = "Tick at least one type."
+		w.Err = "Tick at least one type, or name one in the types field."
 		return
 	}
 	en, err := m.wizardEntry(w, types)
@@ -908,7 +831,6 @@ func (m *Model) BuildWizardPlan() {
 	}
 
 	// 4. the Xfce helper, only when the session is Xfce and it was ticked.
-	w.XfceRole = m.roleForWizard(w.Roles)
 	if w.XfceHelper && m.XfceAvailable() && w.XfceRole != "" {
 		hw, hpath, label, err := m.helperWrites(w, en)
 		if err != nil {
@@ -1009,6 +931,7 @@ func (m *Model) wizardEntry(w *Wizard, types []mime.Type) (desktop.Entry, error)
 		}
 		en.ID = w.ID
 		en.Name = strings.TrimSpace(w.Name)
+		en.Comment = strings.TrimSpace(w.Comment)
 		en.Icon = strings.TrimSpace(w.Icon)
 		en.Mimes = mergeTypes(en.Mimes, types)
 		if cats := m.categoriesFor(w.Roles); cats != "" {
@@ -1024,7 +947,12 @@ func (m *Model) wizardEntry(w *Wizard, types []mime.Type) (desktop.Entry, error)
 		}
 		en.Keys["Exec"] = en.Exec
 		en.Keys["Name"] = en.Name
-		en.Keys["Icon"] = en.Icon
+		// The description is a row of the form now, so the form's answer wins:
+		// clearing the field clears the key, and a menu that printed a sentence
+		// stops printing one — which is the point of having the field. Icon is
+		// the same rule: an entry with no icon gets none, not `Icon=`.
+		setOrDelete(en.Keys, "Comment", en.Comment)
+		setOrDelete(en.Keys, "Icon", en.Icon)
 		en.Keys["MimeType"] = strings.Join(toStrings(en.Mimes), ";") + ";"
 		if cats := m.categoriesFor(w.Roles); cats != "" {
 			en.Keys["Categories"] = cats + ";"
@@ -1039,6 +967,7 @@ func (m *Model) wizardEntry(w *Wizard, types []mime.Type) (desktop.Entry, error)
 	return desktop.Entry{
 		ID:         w.ID,
 		Name:       strings.TrimSpace(w.Name),
+		Comment:    strings.TrimSpace(w.Comment),
 		Icon:       strings.TrimSpace(w.Icon),
 		Exec:       exec,
 		Mimes:      types,
@@ -1104,7 +1033,7 @@ func oldMimes(path string) []mime.Type {
 	return en.Mimes
 }
 
-// WizardApply is step 4's final button: one ApplyAll, then the honest status
+// WizardApply is the final button: one ApplyAll, then the honest status
 // line from the receipt (§5.5).
 func (m *Model) WizardApply() error {
 	w := m.wizard
@@ -1126,13 +1055,14 @@ func (m *Model) WizardApply() error {
 
 // ------------------------------------------------------------------ the edit ---
 
-// Editor is the structured entry editor (Q3): the same fields as the wizard,
-// pre-filled from the user's entry, and no raw text box.
+// Editor is the structured entry editor (Q3): the same form as the register
+// dialog, pre-filled from the entry, and no raw text box.
 type Editor struct {
 	ID                          string
 	Source                      string // the file that will be written
 	Kind                        string // "user entry" · "system entry (a user copy will be written)"
 	Name                        string
+	Comment                     string // the sentence a menu prints under the name
 	Icon                        string
 	Exec                        string
 	Mimes                       string // the ";"-list, editable as text
@@ -1158,10 +1088,13 @@ func (m *Model) BeginEdit(id string) error {
 	}
 	en := m.sourceEntry(a)
 	e := &Editor{
-		ID:         id,
-		Kind:       "system entry (a user copy will be written)",
-		Source:     filepath.Join(m.userAppsDir(), id),
-		Name:       en.Name,
+		ID:     id,
+		Kind:   "system entry (a user copy will be written)",
+		Source: filepath.Join(m.userAppsDir(), id),
+		Name:   en.Name,
+		// The UNtranslated value is the field's: a locale variant stays in the
+		// entry, untouched, and keeps winning for the locales it names.
+		Comment:    en.Keys["Comment"],
 		Icon:       en.Icon,
 		Exec:       en.Exec,
 		Mimes:      strings.Join(toStrings(en.Mimes), ";"),
@@ -1176,7 +1109,7 @@ func (m *Model) BeginEdit(id string) error {
 	}
 	// Every key the form has no field for is carried over, and said out loud:
 	// the field set is desktop.EditedKeys(), the key table's Edited column, so
-	// a key the editor does not touch (Comment, GenericName, Type, …) can never
+	// a key the editor does not touch (GenericName, Type, …) can never
 	// be silently missing from the "kept untouched" line again.
 	for k := range en.Keys {
 		if !desktop.IsEdited(k) {
@@ -1201,6 +1134,7 @@ func (m *Model) EditorData() *Editor { return m.editor }
 
 // EditorCancel closes the editor without writing.
 func (m *Model) EditorCancel() {
+	m.BrowseClose() // and the chooser that may be sitting on top of it
 	m.editor, m.plan, m.planSet, m.planKind = nil, nil, false, planNone
 	m.status = StatusLine{Kind: StatusInfo, Text: m.footer()}
 }
@@ -1215,6 +1149,8 @@ func (m *Model) EditorSet(field, value string) {
 	switch field {
 	case "name":
 		e.Name = value
+	case "comment":
+		e.Comment = value
 	case "icon":
 		e.Icon = value
 	case "exec":
@@ -1266,6 +1202,9 @@ func (m *Model) BuildEditPlan() {
 		return
 	}
 	e.Plan, e.PlanText, e.Err = nil, "", ""
+	// Same rule as the register card: the plan on file is the one these fields
+	// describe, and a refused rebuild leaves nothing behind to be quoted.
+	m.plan, m.planSet, m.planKind = nil, false, planNone
 	if e.Warning != "" {
 		e.Err = e.Warning
 		return
@@ -1290,6 +1229,7 @@ func (m *Model) BuildEditPlan() {
 	en.Keys = cloneKeys(e.base.Keys)
 	en.ID = e.ID
 	en.Name = strings.TrimSpace(e.Name)
+	en.Comment = strings.TrimSpace(e.Comment)
 	en.Icon = strings.TrimSpace(e.Icon)
 	en.Exec = strings.TrimSpace(e.Exec)
 	en.Mimes = parseTypeList(e.Mimes)
@@ -1300,6 +1240,7 @@ func (m *Model) BuildEditPlan() {
 	}
 	en.Keys["Name"] = en.Name
 	en.Keys["Exec"] = en.Exec
+	setOrDelete(en.Keys, "Comment", en.Comment)
 	// An empty field deletes the key instead of writing `Icon=` / `MimeType=`:
 	// a renderer that invents empty keys changes what a consumer sees (review
 	// LOW 1 — "zero keys added or lost" (F34) applies to the merge too).
@@ -1363,7 +1304,8 @@ func (m *Model) EditorApply() error {
 		m.status = StatusLine{Kind: StatusError, Text: err.Error()}
 		return err
 	}
-	m.editor = nil
+	m.BrowseClose() // and the chooser that may be sitting on top of it
+	m.editor = nil  // the dialog goes away whether or not the write works
 	return m.applyPlan(e.Plan)
 }
 

@@ -1285,15 +1285,16 @@ const (
 	DialogNone Dialog = iota
 	// DialogPreview is the confirmation of an open plan.
 	DialogPreview
-	// DialogWizard is the four-step register-an-app dialog (§5.5).
+	// DialogWizard is the register-an-app dialog (§5.5): the entry card with an
+	// empty form and a program row.
 	DialogWizard
-	// DialogEdit is the structured entry editor (Q2/Q3) and the removal
-	// confirmation, which share the field set.
+	// DialogEdit is the structured entry editor (Q2/Q3) — the same card — and
+	// the removal confirmation, which is a different one.
 	DialogEdit
 )
 
 // DialogOpen reports which modal the frame should draw. The dialogs are
-// exclusive: the wizard owns its own preview step, so it wins over the plan.
+// exclusive: the entry card owns its own preview, so it wins over the plan.
 // bodyBlocked reports whether a dialog owns the window. A dimmed control behind
 // a card still has its hit area in Gio, so the guard lives in the model rather
 // than in the paint code: while a dialog is open, the controls underneath must

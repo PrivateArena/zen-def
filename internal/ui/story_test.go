@@ -49,6 +49,7 @@ func TestStoryT1PortableBrowserEndToEnd(t *testing.T) {
 			"[Desktop Entry]",
 			"Type=Application",
 			"Name=" + s.appName,
+			"Comment=" + s.comment,     // the description the menu prints under the name
 			"Exec=" + s.binary + " %u", // the URL role demands %u (D9)
 			"MimeType=",
 			"x-scheme-handler/https;",
@@ -266,6 +267,7 @@ type story struct {
 
 	binary      string // the executable the entry points at (F20: it must exist)
 	appName     string
+	comment     string // the description the entry card writes (a menu's second line)
 	id          string
 	entry       string
 	cache       string
@@ -334,6 +336,7 @@ func newStory(t *testing.T, name string) *story {
 		env:            env,
 		m:              m,
 		appName:        strings.ToUpper(name[:1]) + name[1:] + " Browser",
+		comment:        "Browse the web from a scratch directory",
 		entry:          filepath.Join(data, "applications", "PLACEHOLDER"),
 		cache:          filepath.Join(data, "applications", "mimeinfo.cache"),
 		registry:       reg,
@@ -438,8 +441,8 @@ func usable(p string) bool {
 	return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
 }
 
-// register drives the four wizard steps and the final button, exactly as the
-// mouse would: BeginWizard → binary → name/icon → types → preview → Confirm.
+// register fills the one entry card and presses its button, exactly as the
+// mouse would: program → name → types → options → Register.
 func (s *story) register(t *testing.T, xfceHelper bool) {
 	t.Helper()
 	m := s.m
@@ -458,28 +461,17 @@ func (s *story) register(t *testing.T, xfceHelper bool) {
 	s.id = w.ID
 	s.entry = filepath.Join(filepath.Dir(s.cache), s.id)
 	m.WizardSetName(s.appName)
-	if err := m.WizardNext(); err != nil {
-		t.Fatalf("step 1 → 2: %v", err)
-	}
+	m.WizardSetComment(s.comment)
 	m.WizardToggleRole(mime.RoleWebBrowser, true)
 	m.WizardSetOtherTypes("x-scheme-handler/http")
-	if err := m.WizardNext(); err != nil {
-		t.Fatalf("step 2 → 3: %v", err)
-	}
 	types := m.WizardTypes()
 	if len(types) == 0 {
 		t.Fatal("the wizard selected no types")
-	}
-	if err := m.WizardNext(); err != nil {
-		t.Fatalf("step 3 → 4: %v", err)
 	}
 	if m.XfceAvailable() {
 		m.WizardSetXfceHelper(xfceHelper)
 	} else if xfceHelper {
 		t.Skip("the session is not Xfce, so the helper checkbox does not exist")
-	}
-	if err := m.WizardNext(); err != nil {
-		t.Fatalf("step 4: %v", err)
 	}
 	w = m.WizardData()
 	if w.Plan == nil {

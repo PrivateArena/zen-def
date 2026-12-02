@@ -47,9 +47,8 @@ type UI struct {
 	apps  appsTab
 	prev  preview
 
-	wiz  *wizardDialog
-	edit editorDialog
-	rem  removeDialog
+	entry *entryDialog
+	rem   removeDialog
 	// chooser is the path picker (F17). It lives on the frame, not on a dialog,
 	// because any field may open it, and it draws above whatever is below it.
 	chooser pathBrowser
@@ -63,7 +62,7 @@ func New(win *app.Window, th *material.Theme, m *Model) *UI {
 	u := &UI{win: win, th: th, m: m, icons: newIconCache()}
 	u.types.search.SingleLine = true
 	u.apps.search.SingleLine = true
-	u.wiz = newWizardDialog()
+	u.entry = newEntryDialog()
 	// The colours are put in place here rather than left to the first frame, so
 	// a theme that is dark from the settings file is dark in the very first
 	// thing the window ever paints.
@@ -93,9 +92,8 @@ func (u *UI) propagate(p pal, d density) {
 	u.types.pal, u.types.dens = p, d
 	u.apps.pal, u.apps.dens = p, d
 	u.prev.pal = p
-	u.wiz.pal = p
+	u.entry.pal = p
 	u.chooser.pal = p
-	u.edit.pal = p
 	u.rem.pal = p
 }
 
@@ -319,19 +317,20 @@ func (u *UI) banners(gtx layout.Context) layout.Dimensions {
 	})
 }
 
-// dialog is the one overlay: whichever modal the model says is open. The
-// wizard owns its preview step, so it wins over the plain plan preview.
+// dialog is the one overlay: whichever modal the model says is open. The entry
+// card owns its own preview, so the wizard wins over the plain plan preview, and
+// register and edit are the SAME card: one entryDialog, two use-cases.
 func (u *UI) dialog(gtx layout.Context) layout.Dimensions {
 	switch u.m.DialogOpen() {
 	case DialogPreview:
 		return u.prev.Layout(gtx, u.th, u.m)
 	case DialogWizard:
-		return u.wiz.Layout(gtx, u.th, u.m, u.icons)
+		return u.entry.Layout(gtx, u.th, u.m, u.icons)
 	case DialogEdit:
 		if u.m.RemovalData() != nil {
 			return u.rem.Layout(gtx, u.th, u.m)
 		}
-		return u.edit.Layout(gtx, u.th, u.m)
+		return u.entry.Layout(gtx, u.th, u.m, u.icons)
 	}
 	return layout.Dimensions{}
 }

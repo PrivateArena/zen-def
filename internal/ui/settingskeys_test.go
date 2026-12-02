@@ -295,7 +295,7 @@ func TestPropagateCarriesTheRhythm(t *testing.T) {
 	f := newFixture(t)
 	f.write("home/user/.config/zen-def/config.json", `{"ui_density": "compact"}`)
 	m := f.model(t)
-	u := &UI{m: m, icons: newIconCache(), wiz: newWizardDialog()}
+	u := &UI{m: m, icons: newIconCache(), entry: newEntryDialog()}
 	pal, d := u.style()
 	u.propagate(pal, d)
 	if pal != m.palette() || d != m.Density() {

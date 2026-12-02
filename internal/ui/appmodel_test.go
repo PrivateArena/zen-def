@@ -193,17 +193,11 @@ func TestWizardRegistersAPortableBinaryEndToEndInFixture(t *testing.T) {
 	if w.Name == "" {
 		t.Error("no default name was derived from the binary")
 	}
-	// Step 2.
-	if err := m.WizardNext(); err != nil {
-		t.Fatalf("step 1 → 2: %v", err)
-	}
 	m.WizardSetName("Mini App Portable")
-	// Step 3: the browser role, which demands %u.
+	// The browser role, which demands %u, plus a type beyond the roles: one
+	// form, so both are said in the same card.
 	m.WizardToggleRole(mime.RoleWebBrowser, true)
 	m.WizardSetOtherTypes("text/x-zenextra")
-	if err := m.WizardNext(); err != nil {
-		t.Fatalf("step 2 → 3: %v", err)
-	}
 	types := m.WizardTypes()
 	if !hasType(types, "text/html") || !hasType(types, "x-scheme-handler/https") || !hasType(types, "text/x-zenextra") {
 		t.Errorf("the wizard's type list is %v, want the browser role plus the free-text one", types)
@@ -211,9 +205,7 @@ func TestWizardRegistersAPortableBinaryEndToEndInFixture(t *testing.T) {
 	if m.FieldCode() != "%u" {
 		t.Errorf("FieldCode = %q, want %%u for a URL role", m.FieldCode())
 	}
-	if err := m.WizardNext(); err != nil {
-		t.Fatalf("step 3 → 4: %v", err)
-	}
+	// The plan is live: the last setter rebuilt exactly what the button writes.
 	w = m.WizardData()
 	if w.Plan == nil {
 		t.Fatalf("no plan: %s", w.Err)
@@ -296,11 +288,6 @@ func TestWizardOffersToEditTheExistingUserEntry(t *testing.T) {
 		t.Error("no note explaining what was found")
 	}
 	m.WizardToggleRole(mime.RoleMailReader, true)
-	for m.WizardData().Step < 4 {
-		if err := m.WizardNext(); err != nil {
-			t.Fatalf("step: %v", err)
-		}
-	}
 	w = m.WizardData()
 	if w.Plan == nil {
 		t.Fatalf("no plan: %s", w.Err)
@@ -331,10 +318,7 @@ func TestWizardXfceCheckboxOnlyOnXfce(t *testing.T) {
 	}
 	m.BeginWizard()
 	m.WizardSetBinary("/usr/bin/miniapp")
-	m.WizardNext()
 	m.WizardToggleRole(mime.RoleWebBrowser, true)
-	m.WizardNext()
-	m.WizardNext()
 	if m.WizardData().XfceRole != mime.RoleWebBrowser {
 		t.Fatalf("the wizard did not identify the helper role: %q", m.WizardData().XfceRole)
 	}
@@ -362,52 +346,6 @@ func TestWizardXfceCheckboxOnlyOnXfce(t *testing.T) {
 	last := w.Plan.Writes[len(w.Plan.Writes)-1].Path
 	if filepath.Base(last) != "helpers.rc" {
 		t.Errorf("the last write is %s, want helpers.rc", last)
-	}
-}
-
-// ------------------------------------------------------------- the wizard ---
-
-// TestWizardStepTableOwnsTheCount pins the one table: the "of N" caption is
-// the table's length, every step has a title AND a hint (so adding a row
-// cannot forget either sentence), and the caption is built by the model.
-func TestWizardStepTableOwnsTheCount(t *testing.T) {
-	if len(wizardSteps) < 1 {
-		t.Fatal("the wizard has no steps")
-	}
-	want := "of " + itoa(len(wizardSteps))
-	for i := range wizardSteps {
-		st, ok := wizardStepAt(i + 1)
-		if !ok {
-			t.Fatalf("step %d of %d is not reachable", i+1, len(wizardSteps))
-		}
-		if st.title == "" {
-			t.Errorf("step %d (%s) has no title", i+1, st.id)
-		}
-		if st.hint == "" {
-			t.Errorf("step %d (%s) has no hint", i+1, st.id)
-		}
-		if st.id == "" {
-			t.Errorf("step %d has no identity", i+1)
-		}
-		head := (&Model{}).WizardStepHeading(i + 1)
-		if !strings.Contains(head, want) {
-			t.Errorf("heading %q does not say %q (the count is the table's length)", head, want)
-		}
-		if !strings.HasSuffix(head, st.title) {
-			t.Errorf("heading %q does not end in the step's title %q", head, st.title)
-		}
-		if got := (&Model{}).WizardStepHint(i + 1); got != st.hint {
-			t.Errorf("step %d hint = %q, want the table's", i+1, got)
-		}
-	}
-	// The preview step is the last one and the only one without a validator:
-	// Next never leaves it, Confirm applies.
-	last := wizardSteps[len(wizardSteps)-1]
-	if last.id != stepPreview || last.validate != nil {
-		t.Errorf("the last row is %q (validate=%v), want the preview step", last.id, last.validate != nil)
-	}
-	if !wizardStepIsPreview(len(wizardSteps)) || wizardStepIsPreview(len(wizardSteps)-1) {
-		t.Error("wizardStepIsPreview disagrees with the table's last row")
 	}
 }
 
@@ -657,14 +595,18 @@ func TestEditEntryKeepsEveryKeyItHasNoFieldFor(t *testing.T) {
 		t.Errorf("the editor refuses a representable entry: %s", e.Warning)
 	}
 	m.EditorSet("name", "Firefox Changed")
+	// The entry had no description at all, which is the blank second line a
+	// menu shows: the form can add one.
+	m.EditorSet("comment", "Browse the web, portable build")
 	if e.Plan == nil {
 		t.Fatalf("no plan: %s", e.Err)
 	}
 	out := string(e.Plan.Writes[0].Bytes)
 	for _, want := range []string{
 		"Name=Firefox Changed",
-		"X-Hand-Made-By=me",  // an unknown key survives (Q2)
-		"StartupNotify=true", // the rule from §5.3
+		"Comment=Browse the web, portable build", // a key the entry never had
+		"X-Hand-Made-By=me",                      // an unknown key survives (Q2)
+		"StartupNotify=true",                     // the rule from §5.3
 		"[Desktop Action new-window]",
 		"Exec=/usr/bin/miniapp --new-window %u",
 	} {
@@ -677,6 +619,9 @@ func TestEditEntryKeepsEveryKeyItHasNoFieldFor(t *testing.T) {
 	}
 	if got := mustRead(t, user); !strings.Contains(got, "Name=Firefox Changed") {
 		t.Errorf("the file was not written:\n%s", got)
+	}
+	if got := mustRead(t, user); !strings.Contains(got, "Comment=Browse the web, portable build") {
+		t.Errorf("the description the form typed is not in the file:\n%s", got)
 	}
 }
 
@@ -806,17 +751,8 @@ func TestRoleSchemeTypesAreSeededByTheRoleTable(t *testing.T) {
 	// And the wizard that ticks the Terminal role no longer warns about it.
 	m.BeginWizard()
 	m.WizardSetBinary("/usr/bin/miniapp")
-	if err := m.WizardNext(); err != nil {
-		t.Fatal(err)
-	}
 	m.WizardSetName("Term Handler")
 	m.WizardToggleRole(mime.RoleTerminal, true)
-	if err := m.WizardNext(); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.WizardNext(); err != nil {
-		t.Fatal(err)
-	}
 	w := m.WizardData()
 	if w.Plan == nil {
 		t.Fatalf("no plan: %s", w.Err)

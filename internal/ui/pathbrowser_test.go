@@ -325,7 +325,7 @@ func TestBrowsedIconReachesThePlan(t *testing.T) {
 	m.BrowseOpen(browseIcon)
 	m.BrowseChoose(icon)
 
-	w := wizardToPreview(t, m)
+	w := wizardPlan(t, m)
 	if w.Icon != icon {
 		t.Fatalf("Icon = %q, want %q", w.Icon, icon)
 	}

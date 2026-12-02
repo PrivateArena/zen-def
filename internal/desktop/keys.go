@@ -50,7 +50,10 @@ var specKeys = []KeySpec{
 	{Name: "Type", Kind: vString, Order: 1},
 	{Name: "Name", Kind: vLocale, Order: 2, Edited: true},
 	{Name: "GenericName", Kind: vLocale, Order: 3},
-	{Name: "Comment", Kind: vLocale, Order: 4},
+	// Comment is the sentence a menu prints under the name, so the entry form
+	// has a field for it: an entry registered here must not have to be fixed up
+	// in a text editor to say what it is.
+	{Name: "Comment", Kind: vLocale, Order: 4, Edited: true},
 	{Name: "Icon", Kind: vString, Order: 5, Edited: true},
 	{Name: "Exec", Kind: vString, Order: 6, Edited: true},
 	// TryExec, Path and StartupNotify are never invented: §5.3 says they are

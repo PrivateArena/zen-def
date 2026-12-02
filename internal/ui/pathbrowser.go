@@ -35,11 +35,11 @@ type BrowseEntry struct {
 	Hidden bool
 }
 
-// The fields a Browse… button can fill. A row names itself so a dialog, a test
+// The fields a Browse… button can fill. A row names itself so a form row, a test
 // and the table can name the same field without agreeing on a number.
 const (
-	browseBinary = "binary" // step 1: the program
-	browseIcon   = "icon"   // step 2: the icon file
+	browseBinary = "binary" // the program the entry will run
+	browseIcon   = "icon"   // the Icon= value of either entry dialog
 )
 
 // browseTarget is one field the chooser can write. `owner` says which dialog
@@ -66,22 +66,26 @@ var browseTargets = []browseTarget{
 	{
 		// An icon lives beside its program far more often than anywhere else,
 		// so the icon chooser starts at the typed icon when there is one and at
-		// the program's directory when there is not.
+		// the program's directory when there is not. The row exists in both entry
+		// dialogs, so both may open the chooser.
 		id:    browseIcon,
 		title: "Pick the icon",
-		owner: wizardOpen,
+		owner: entryOpen,
 		start: func(m *Model) string {
-			if w := m.WizardData(); w != nil && filepath.IsAbs(w.Icon) {
-				return w.Icon
+			if v := m.entryFieldValue(browseIcon); filepath.IsAbs(v) {
+				return v
 			}
 			return m.wizardBinary()
 		},
-		pick: func(m *Model, p string) { m.WizardSetIcon(p) },
+		pick: func(m *Model, p string) { m.entrySetField(browseIcon, p) },
 	},
 }
 
-// wizardOpen is the owner rule both wizard fields share.
+// wizardOpen is the program row's owner rule: only the register dialog has one.
 func wizardOpen(m *Model) bool { return m.WizardData() != nil }
+
+// entryOpen is the icon row's: either entry dialog draws that field.
+func entryOpen(m *Model) bool { return m.EntryOpen() }
 
 func browseTargetOf(id string) (browseTarget, bool) {
 	for _, t := range browseTargets {

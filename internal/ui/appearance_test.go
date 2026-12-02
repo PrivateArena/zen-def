@@ -21,7 +21,7 @@ import (
 // midnight, white-on-white on light.
 func TestPropagateReachesEveryWidget(t *testing.T) {
 	f := newFixture(t)
-	u := &UI{m: f.model(t), icons: newIconCache(), wiz: newWizardDialog()}
+	u := &UI{m: f.model(t), icons: newIconCache(), entry: newEntryDialog()}
 	u.propagate(palNamed(config.ThemeCobalt2), defaultDensity())
 	for name, got := range map[string]pal{
 		"the frame itself":  u.pal,
@@ -29,9 +29,8 @@ func TestPropagateReachesEveryWidget(t *testing.T) {
 		"the types tab":     u.types.pal,
 		"the apps tab":      u.apps.pal,
 		"the preview":       u.prev.pal,
-		"the wizard":        u.wiz.pal,
+		"the entry card":    u.entry.pal,
 		"the path chooser":  u.chooser.pal,
-		"the editor":        u.edit.pal,
 		"the remove dialog": u.rem.pal,
 	} {
 		if got != cobaltPal {

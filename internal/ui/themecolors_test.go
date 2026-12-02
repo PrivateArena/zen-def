@@ -41,7 +41,7 @@ func TestThemeColorsPatchReachesTheWindowAndEveryDerivedSurface(t *testing.T) {
 		t.Errorf("ok = %+v, want cobalt2's own %+v", got.ok, base.ok)
 	}
 	// The frame's hand-off: propagate is what the window draws with.
-	u := &UI{m: m, icons: newIconCache(), wiz: newWizardDialog()}
+	u := &UI{m: m, icons: newIconCache(), entry: newEntryDialog()}
 	u.propagate(m.palette(), m.Density())
 	if want := got.bg; u.pal.bg != want || u.types.pal.bg != want || u.apps.pal.bg != want || u.icons.pal.bg != want {
 		t.Error("a patched bg did not reach every widget the frame hands its colours to")

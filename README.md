@@ -18,8 +18,10 @@ including Xfce's separate *helper* mechanism, which is what
   extension and, when no glob matches, by content, and the row says which.
 * **Applications tab** — every installed entry, including the ones a desktop
   would hide, with the badges that explain why a consumer may not offer it.
-* **Register portable app…** — writes the `.desktop` entry, regenerates
-  `mimeinfo.cache`, sets the defaults, and on Xfce the `helpers.rc` entry.
+* **Register portable app…** — one card, the same one *Edit entry…* draws: name,
+  description, browsable icon, the types it takes over, and a live preview of the
+  bytes. It writes the `.desktop` entry, regenerates `mimeinfo.cache`, sets the
+  defaults, and on Xfce the `helpers.rc` entry.
 * Every change is a **previewed plan**, one atomic writer, and a receipt that
   re-reads the registry and quotes what the desktop now sees.
 

@@ -17,12 +17,15 @@ import (
 	"zen-def/internal/mime"
 )
 
-// The three dialogs the Applications tab opens: the four-step register wizard,
-// the structured entry editor (Q2/Q3) and the removal confirmation.
+// The cards of the Applications tab: the ONE entry dialog (register a portable
+// program, or edit an installed entry — see entryform.go for why they are one)
+// and the removal confirmation.
 //
-// Like the rest of the Layout files these draw values the model decided. The
-// only thing here is the plumbing that keeps a Gio editor and a model field in
-// step without stealing the caret (syncField).
+// Like the rest of the Layout files these draw values the model decided: the
+// entry dialog draws `Model.EntryRows()` in order and owns nothing but the
+// plumbing that keeps a Gio editor and a model field in step without stealing
+// the caret (syncField) and the widget that keeps a control alive between
+// frames (the maps below).
 
 // syncField keeps an editor showing a model value while still letting the user
 // type: it re-seeds only when the MODEL moved, and pushes every keystroke back.
@@ -68,276 +71,249 @@ func syncCheck(gtx layout.Context, th *material.Theme, b *widget.Bool, label str
 	return dims
 }
 
-// ---------------------------------------------------------------- the wizard ---
+// ---------------------------------------------------------------- entry dialog ---
 
-type wizardDialog struct {
-	binary    widget.Editor
-	binShow   string
-	id        widget.Editor
-	idShow    string
-	name      widget.Editor
-	nameShow  string
-	icon      widget.Editor
-	iconShow  string
-	other     widget.Editor
-	otherShow string
+// formText is one text row's widget and the value it was last seeded from.
+type formText struct {
+	ed    widget.Editor
+	shown string
+}
 
-	browse     widget.Clickable
-	browseIcon widget.Clickable
-	back       widget.Clickable
-	next       widget.Clickable
-	cancel     widget.Clickable
-	confirm    widget.Clickable
-	patchIcon  []widget.Clickable
+// entryDialog is the card both entry use-cases draw. The controls are keyed by
+// the form row's ID, so a field that appears in one dialog and not the other
+// (the program row, the three booleans) needs no rule here: the model said the
+// row exists, so the widget is made.
+type entryDialog struct {
+	texts  map[string]*formText
+	checks map[string]*widget.Bool
+	browse map[string]*widget.Clickable
 
-	addAssoc   widget.Bool
-	xfce       widget.Bool
-	shadow     widget.Bool
-	editExists widget.Bool
-	noIcon     widget.Bool // one persistent widget: a per-frame Bool drops the release (MED 7)
-	roles      map[mime.Role]*widget.Bool
+	cancel widget.Clickable
+	apply  widget.Clickable
 
-	scroll widget.List
-	wheel  scroller
+	iconClicks []widget.Clickable
+	scroll     widget.List
+	wheel      scroller
 	// pal is the frame's colour set, handed over once per theme change.
 	pal pal
 }
 
-func newWizardDialog() *wizardDialog {
-	return &wizardDialog{roles: map[mime.Role]*widget.Bool{}}
+func newEntryDialog() *entryDialog {
+	return &entryDialog{
+		texts:  map[string]*formText{},
+		checks: map[string]*widget.Bool{},
+		browse: map[string]*widget.Clickable{},
+	}
 }
 
-// Layout draws the wizard card over the scrim.
-func (w *wizardDialog) Layout(gtx layout.Context, th *material.Theme, m *Model, icons *iconCache) layout.Dimensions {
-	dz := m.WizardData()
-	if dz == nil {
+func (d *entryDialog) text(id string) *formText {
+	t, ok := d.texts[id]
+	if !ok {
+		t = &formText{}
+		d.texts[id] = t
+	}
+	return t
+}
+
+func (d *entryDialog) check(id string) *widget.Bool {
+	b, ok := d.checks[id]
+	if !ok {
+		b = &widget.Bool{}
+		d.checks[id] = b
+	}
+	return b
+}
+
+func (d *entryDialog) browseButton(id string) *widget.Clickable {
+	c, ok := d.browse[id]
+	if !ok {
+		c = &widget.Clickable{}
+		d.browse[id] = c
+	}
+	return c
+}
+
+// drawnKinds is every formKind the entry card knows how to draw, which is the
+// same list as the switch in content(). A kind the model emits and the card
+// ignores would vanish from the screen without an error anywhere to read, so
+// the two lists are checked against each other by TestEveryFormRowHasADrawing.
+var drawnKinds = map[formKind]bool{
+	rowSection: true,
+	rowText:    true,
+	rowStatic:  true,
+	rowCheck:   true,
+	rowNote:    true,
+	rowIcons:   true,
+	rowPreview: true,
+}
+
+// Layout draws the entry card over the scrim.
+func (d *entryDialog) Layout(gtx layout.Context, th *material.Theme, m *Model, icons *iconCache) layout.Dimensions {
+	if !m.EntryOpen() {
 		return layout.Dimensions{}
 	}
-	dialogScrim(gtx, w.pal)
-
+	dialogScrim(gtx, d.pal)
+	rows := m.EntryRows()
 	// The buttons are polled BEFORE the body is laid out: they were drawn in
 	// the previous frame, which is the area Clicked matches against (F33).
-	if w.cancel.Clicked(gtx) {
-		m.WizardCancel()
+	if d.cancel.Clicked(gtx) {
+		m.EntryCancel()
 		return layout.Dimensions{}
 	}
-	if w.back.Clicked(gtx) {
-		m.WizardBack()
+	if d.apply.Clicked(gtx) {
+		_ = m.EntryApply()
 		return layout.Dimensions{}
 	}
-	if w.next.Clicked(gtx) {
-		_ = m.WizardNext()
-		return layout.Dimensions{}
-	}
-	if w.confirm.Clicked(gtx) {
-		_ = m.WizardApply()
-		return layout.Dimensions{}
-	}
-	if w.browse.Clicked(gtx) {
-		m.BrowseOpen(browseBinary)
-	}
-	if w.browseIcon.Clicked(gtx) {
-		m.BrowseOpen(browseIcon)
+	for _, r := range rows {
+		if r.Browse == "" {
+			continue
+		}
+		if c := d.browseButton(r.ID); c.Clicked(gtx) {
+			m.BrowseOpen(r.Browse)
+		}
 	}
 
-	maxW := gtx.Dp(unit.Dp(720))
+	maxW := gtx.Dp(unit.Dp(760))
 	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return card(gtx, th, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, maxW)
-			return w.content(gtx, th, m, icons)
+			return d.content(gtx, th, m, icons, rows)
 		})
 	})
 }
 
-func (w *wizardDialog) content(gtx layout.Context, th *material.Theme, m *Model, icons *iconCache) layout.Dimensions {
-	dz := m.WizardData()
+func (d *entryDialog) content(gtx layout.Context, th *material.Theme, m *Model, icons *iconCache, rows []formRow) layout.Dimensions {
 	var ws []layout.Widget
 	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(4)).Layout(gtx,
-			material.H6(th, m.WizardStepHeading(dz.Step)).Layout)
+		return layout.UniformInset(unit.Dp(4)).Layout(gtx, material.H6(th, m.EntryTitle()).Layout)
 	})
-	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(2)).Layout(gtx,
-			material.Body2(th, m.WizardStepHint(dz.Step)).Layout)
-	})
-
-	// The step's IDENTITY picks the body: the count, the text and the
-	// validation live in wizardSteps (entryops.go), not here.
-	if st, ok := wizardStepAt(dz.Step); ok {
-		switch st.id {
-		case stepBinary:
-			ws = append(ws, w.step1Widgets(gtx, th, m)...)
-		case stepName:
-			ws = append(ws, w.step2(gtx, th, m, icons)...)
-		case stepTypes:
-			ws = append(ws, w.step3(gtx, th, m)...)
-		case stepPreview:
-			ws = append(ws, w.step4(gtx, th, m)...)
+	if intro := m.EntryIntro(); intro != "" {
+		ws = append(ws, noteW(th, d.pal.faded(0.25), intro))
+	}
+	for _, r := range rows {
+		r := r
+		switch r.Kind {
+		case rowSection:
+			ws = append(ws, section(th, r.Label))
+		case rowNote:
+			ws = append(ws, noteW(th, d.tone(r.Tone), r.Value))
+		case rowPreview:
+			ws = append(ws, func(gtx layout.Context) layout.Dimensions {
+				return monoBlock(gtx, th, d.pal, r.Value)
+			})
+		case rowStatic:
+			ws = append(ws, func(gtx layout.Context) layout.Dimensions {
+				return d.fieldRow(gtx, th, r.Label, func(gtx layout.Context) layout.Dimensions {
+					l := material.Body2(th, r.Value)
+					l.TextSize = unit.Sp(11)
+					l.WrapPolicy = text.WrapWords
+					l.Color = d.pal.faded(0.2)
+					return layout.UniformInset(unit.Dp(4)).Layout(gtx, l.Layout)
+				})
+			})
+		case rowText:
+			t := d.text(r.ID)
+			ws = append(ws, func(gtx layout.Context) layout.Dimensions {
+				return d.fieldRow(gtx, th, r.Label, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+							return framed(th, func(gtx layout.Context) layout.Dimensions {
+								return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return syncField(gtx, th, &t.ed, &t.shown, r.Value, r.Hint, r.Set)
+								})
+							})(gtx)
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							if r.Browse == "" {
+								return layout.Dimensions{}
+							}
+							return layout.Inset{Left: unit.Dp(6)}.Layout(gtx,
+								smallButton(th, d.browseButton(r.ID), "Browse…"))
+						}),
+					)
+				})
+			})
+		case rowCheck:
+			b := d.check(r.ID)
+			ws = append(ws, func(gtx layout.Context) layout.Dimensions {
+				return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					// One persistent widget per id: a fresh widget.Bool per frame
+					// loses the press, so the release never arrives (MED 7).
+					return syncCheck(gtx, th, b, r.Label, r.On, r.Toggle)
+				})
+			})
+		case rowIcons:
+			ws = append(ws, d.iconRows(gtx, th, icons, r)...)
 		}
 	}
 
-	// The buttons are a FOOTER of the dialog, not the last line of the scroll
-	// list: the preview step is long, and a Confirm the user has to hunt for
-	// below the fold is a Confirm they cannot see.
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		// The body grows with its content and stops at 340dp; past that it
-		// scrolls, so the footer below is always on screen.
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Max.Y = min(gtx.Constraints.Max.Y, gtx.Dp(unit.Dp(340)))
+			// The body grows with its content and stops at 420dp; past that it
+			// scrolls, so the footer below is always on screen and the card can
+			// hold a whole entry form without pushing the button off the window.
+			gtx.Constraints.Max.Y = min(gtx.Constraints.Max.Y, gtx.Dp(unit.Dp(420)))
 			// The rows fill the card, so the scrollbar sticks to its right edge
 			// instead of to the end of the widest line: a material List sizes
 			// itself to its children and anchors the bar at THAT width.
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			w.scroll.Axis = layout.Vertical
-			lst := material.List(th, &w.scroll)
-			return w.wheel.scroll(gtx, &w.scroll.List, len(ws), m.ScrollSpeed(), func(gtx layout.Context) layout.Dimensions {
+			d.scroll.Axis = layout.Vertical
+			lst := material.List(th, &d.scroll)
+			return d.wheel.scroll(gtx, &d.scroll.List, len(ws), m.ScrollSpeed(), func(gtx layout.Context) layout.Dimensions {
 				return lst.LayoutWidgets(gtx, ws...)
 			})
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			macro := op.Record(gtx.Ops)
-			dims := w.buttons(gtx, th, m)
+			dims := d.buttons(gtx, th, m)
 			call := macro.Stop()
-			paintRect(gtx, dims.Size, w.pal.planBlock())
+			paintRect(gtx, dims.Size, d.pal.planBlock())
 			call.Add(gtx.Ops)
 			return dims
 		}),
 	)
 }
 
-// step1 is the binary field, the Browse button, the id and the collision note.
-func (w *wizardDialog) step1Widgets(gtx layout.Context, th *material.Theme, m *Model) []layout.Widget {
-	dz := m.WizardData()
-	var ws []layout.Widget
-	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return framed(th, func(gtx layout.Context) layout.Dimensions {
-						return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return syncField(gtx, th, &w.binary, &w.binShow, dz.Binary, "/path/to/the/program",
-								func(s string) { m.WizardSetBinary(s) })
-						})
-					})(gtx)
-				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, smallButton(th, &w.browse, "Browse…"))
-				}),
-			)
-		})
+// fieldRow is one labelled line: a caption of fixed width, then the control.
+func (d *entryDialog) fieldRow(gtx layout.Context, th *material.Theme, label string, w layout.Widget) layout.Dimensions {
+	return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(fixedWidth(gtx.Dp(unit.Dp(100)), captionW(th, label))),
+			layout.Flexed(1, w),
+		)
 	})
-	if msg := dz.BinaryProblem; msg != "" {
-		ws = append(ws, noteW(th, w.pal.warn, msg))
-	} else if dz.BinaryOK {
-		ws = append(ws, noteW(th, w.pal.ok, "ok: an executable file"))
-	}
-	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(fixedWidth(gtx.Dp(unit.Dp(70)), captionW(th, "id"))),
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return framed(th, func(gtx layout.Context) layout.Dimensions {
-						return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return syncField(gtx, th, &w.id, &w.idShow, dz.ID, "firefox.desktop",
-								func(s string) { m.WizardSetID(s) })
-						})
-					})(gtx)
-				}),
-			)
-		})
-	})
-	if dz.IDProblem != "" {
-		ws = append(ws, noteW(th, w.pal.warn, dz.IDProblem))
-	}
-	if dz.Collision != "" {
-		ws = append(ws, noteW(th, w.pal.warn, dz.Collision))
-	}
-	if dz.ExistingUser != "" {
-		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-			return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				dims := syncCheck(gtx, th, &w.editExists, "Edit the existing entry in place (keeps the keys zen-def did not write)",
-					dz.EditExisting, func(on bool) { m.WizardSetEditExisting(on) })
-				return dims
-			})
-		})
-	}
-	return ws
 }
 
-// step2 is the name and the icon chooser. The icon has three ways in: a
-// candidate row, the field (a theme name or a path, typed or browsed), and
-// "no icon".
-func (w *wizardDialog) step2(gtx layout.Context, th *material.Theme, m *Model, icons *iconCache) []layout.Widget {
-	dz := m.WizardData()
+// iconRows are the guessed-icon candidates (F13): the program's own directory
+// first, the theme name last, each one clickable and the current choice marked.
+// The click names the INDEX, so a row that lost its index cannot silently pick a
+// different candidate.
+func (d *entryDialog) iconRows(gtx layout.Context, th *material.Theme, icons *iconCache, r formRow) []layout.Widget {
+	if r.Pick == nil {
+		return nil // a candidate list nothing can choose from is not drawn
+	}
 	var ws []layout.Widget
-	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(fixedWidth(gtx.Dp(unit.Dp(70)), captionW(th, "name"))),
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return framed(th, func(gtx layout.Context) layout.Dimensions {
-						return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return syncField(gtx, th, &w.name, &w.nameShow, dz.Name, "Firefox (Portable)",
-								func(s string) { m.WizardSetName(s) })
-						})
-					})(gtx)
-				}),
-			)
-		})
-	})
-	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(4)).Layout(gtx, material.Body2(th, "Icon").Layout)
-	})
-	for i, cand := range dz.IconGuesses {
+	for i, cand := range r.Options {
 		i, cand := i, cand
 		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-			for len(w.patchIcon) <= i {
-				w.patchIcon = append(w.patchIcon, widget.Clickable{})
+			for len(d.iconClicks) <= i {
+				d.iconClicks = append(d.iconClicks, widget.Clickable{})
 			}
-			c := &w.patchIcon[i]
+			c := &d.iconClicks[i]
 			clicked := c.Clicked(gtx)
 			dims := c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return w.iconRow(gtx, th, icons, cand, dz.Icon == cand)
+				return d.iconRow(gtx, th, icons, cand, r.Value == cand)
 			})
 			if clicked {
-				m.WizardPickIconGuess(i)
+				r.Pick(i)
 			}
 			return dims
 		})
 	}
-	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(fixedWidth(gtx.Dp(unit.Dp(70)), captionW(th, "icon"))),
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return framed(th, func(gtx layout.Context) layout.Dimensions {
-						return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return syncField(gtx, th, &w.icon, &w.iconShow, dz.Icon, "a theme name or an absolute path",
-								func(s string) { m.WizardSetIcon(s) })
-						})
-					})(gtx)
-				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, smallButton(th, &w.browseIcon, "Browse…"))
-				}),
-			)
-		})
-	})
-	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			// One persistent widget: a fresh widget.Bool per frame loses the
-			// press, so the release never arrives (MED 7).
-			return syncCheck(gtx, th, &w.noIcon, "no icon (a letter badge is drawn instead)", dz.IconMode == "none",
-				func(on bool) { m.WizardNoIcon(on) })
-		})
-	})
-	if dz.IconNote != "" {
-		ws = append(ws, noteW(th, w.pal.faded(0.3), dz.IconNote))
-	}
 	return ws
 }
 
-func (w *wizardDialog) iconRow(gtx layout.Context, th *material.Theme, icons *iconCache, path string, sel bool) layout.Dimensions {
+func (d *entryDialog) iconRow(gtx layout.Context, th *material.Theme, icons *iconCache, path string, sel bool) layout.Dimensions {
 	macro := op.Record(gtx.Ops)
 	dims := layout.UniformInset(unit.Dp(3)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
@@ -353,7 +329,7 @@ func (w *wizardDialog) iconRow(gtx layout.Context, th *material.Theme, icons *ic
 				if o, ok := icons.image(path); ok {
 					return imageBox(gtx, o, px)
 				}
-				return iconPlaceholder(gtx, w.pal, px)
+				return iconPlaceholder(gtx, d.pal, px)
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				l := material.Caption(th, path)
@@ -365,307 +341,59 @@ func (w *wizardDialog) iconRow(gtx layout.Context, th *material.Theme, icons *ic
 	})
 	call := macro.Stop()
 	if sel {
-		paintRect(gtx, dims.Size, w.pal.iconPlate())
+		paintRect(gtx, dims.Size, d.pal.iconPlate())
 	}
 	call.Add(gtx.Ops)
 	return dims
 }
 
-// step3 is the role checkboxes and the free-text types field.
-func (w *wizardDialog) step3(gtx layout.Context, th *material.Theme, m *Model) []layout.Widget {
-	dz := m.WizardData()
-	var ws []layout.Widget
-	for _, d := range m.roleTable().Rows() {
-		r, bundle := d.Role, append([]mime.Type(nil), d.Types...)
-		b := w.roles[r]
-		if b == nil {
-			b = &widget.Bool{}
-			w.roles[r] = b
-		}
-		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-			label := m.roleTable().Label(r) + "  —  " + strings.Join(typeNames(bundle), ", ")
-			return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return syncCheck(gtx, th, b, label, dz.Roles[r], func(on bool) { m.WizardToggleRole(r, on) })
-			})
-		})
-	}
-	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(fixedWidth(gtx.Dp(unit.Dp(90)), captionW(th, "other types"))),
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return framed(th, func(gtx layout.Context) layout.Dimensions {
-						return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return syncField(gtx, th, &w.other, &w.otherShow, dz.OtherTypes, "application/x-foo;text/rfc822-headers",
-								func(s string) { m.WizardSetOtherTypes(s) })
-						})
-					})(gtx)
-				}),
-			)
-		})
-	})
-	if note := m.WizardTypeNote(); note != "" {
-		ws = append(ws, noteW(th, w.pal.faded(0.2), note))
-	}
-	if list := m.WizardTypes(); len(list) > 0 {
-		ws = append(ws, noteW(th, w.pal.ok, "writes MimeType="+strings.Join(typeNames(list), ";")+"; and sets this app as the default for all of them ("+m.FieldCode()+")"))
-	}
-	return ws
-}
-
-// step4 is the preview: the exact bytes, the checkboxes, the warnings.
-func (w *wizardDialog) step4(gtx layout.Context, th *material.Theme, m *Model) []layout.Widget {
-	dz := m.WizardData()
-	var ws []layout.Widget
-	if dz.PlanText != "" {
-		ws = append(ws, func(gtx layout.Context) layout.Dimensions { return monoBlock(gtx, th, w.pal, dz.PlanText) })
-	}
-	for _, wn := range dz.planWarnings() {
-		wn := wn
-		ws = append(ws, func(gtx layout.Context) layout.Dimensions { return warningRow(gtx, th, w.pal, wn) })
-	}
-	ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return syncCheck(gtx, th, &w.addAssoc, m.AddAssocLabel(),
-				dz.AddAssoc, func(on bool) { m.WizardSetAddAssoc(on) })
-		})
-	})
-	if m.XfceAvailable() && dz.XfceRole != "" {
-		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-			return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return syncCheck(gtx, th, &w.xfce, "…also set as Xfce "+m.roleTable().Label(dz.XfceRole)+" (helpers.rc + a helper file, F11)",
-					dz.XfceHelper, func(on bool) { m.WizardSetXfceHelper(on) })
-			})
-		})
-	}
-	if sh := m.ShadowCaption(); sh != "" {
-		ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-			return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return syncCheck(gtx, th, &w.shadow, sh,
-					dz.AlsoShadow, func(on bool) { m.WizardSetAlsoShadow(on) })
-			})
-		})
-	}
-	if dz.Err != "" {
-		ws = append(ws, noteW(th, w.pal.err, dz.Err))
-	}
-	return ws
-}
-
-// buttons is the wizard's footer: Cancel · Back · Next/Confirm.
-func (w *wizardDialog) buttons(gtx layout.Context, th *material.Theme, m *Model) layout.Dimensions {
-	dz := m.WizardData()
-	last := wizardStepIsPreview(dz.Step)
-	n := 0
-	if dz.Plan != nil {
-		n = len(dz.Plan.Writes)
-	}
+// buttons is the card's footer: Cancel on the left, the plan's own verb on the
+// right, greyed while the form cannot be written. A button that would write
+// nothing is painted, not hidden — it is how the dialog says "keep typing".
+func (d *entryDialog) buttons(gtx layout.Context, th *material.Theme, m *Model) layout.Dimensions {
+	blocked := m.EntryBlocked()
 	return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				b := material.Button(th, &w.cancel, "Cancel")
+				b := material.Button(th, &d.cancel, "Cancel")
 				b.TextSize = unit.Sp(12)
 				b.Inset = layout.UniformInset(unit.Dp(10))
-				b.Background = w.pal.fieldPlate()
+				b.Background = d.pal.fieldPlate()
 				b.Color = th.Palette.Fg
 				return b.Layout(gtx)
 			}),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					b := material.Button(th, &w.back, "Back")
-					b.TextSize = unit.Sp(12)
-					b.Inset = layout.UniformInset(unit.Dp(10))
-					b.Background = w.pal.fieldPlate()
-					b.Color = th.Palette.Fg
-					return b.Layout(gtx)
-				})
-			}),
 			layout.Flexed(1, layout.Spacer{}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if last {
-					txt := "Register — write " + itoa(n) + " file(s)"
-					if n == 1 {
-						txt = "Register — write 1 file"
-					}
-					b := material.Button(th, &w.confirm, txt)
-					b.TextSize = unit.Sp(12)
-					b.Inset = layout.UniformInset(unit.Dp(10))
-					return b.Layout(gtx)
+				b := material.Button(th, &d.apply, m.EntryConfirm())
+				b.TextSize = unit.Sp(12)
+				b.Inset = layout.UniformInset(unit.Dp(10))
+				if blocked != "" {
+					b.Background = d.pal.deadButton()
+					b.Color = d.pal.faded(0.6)
 				}
-				return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					b := material.Button(th, &w.next, "Next")
-					b.TextSize = unit.Sp(12)
-					b.Inset = layout.UniformInset(unit.Dp(10))
-					return b.Layout(gtx)
-				})
+				return b.Layout(gtx)
 			}),
 		)
 	})
 }
 
-// -------------------------------------------------------------- edit / remove ---
-
-type editorDialog struct {
-	name      widget.Editor
-	nameShow  string
-	icon      widget.Editor
-	iconShow  string
-	exec      widget.Editor
-	execShow  string
-	types     widget.Editor
-	typesShow string
-	cats      widget.Editor
-	catsShow  string
-
-	terminal  widget.Bool
-	nodisplay widget.Bool
-	hidden    widget.Bool
-
-	save   widget.Clickable
-	cancel widget.Clickable
-	scroll widget.List
-	wheel  scroller
-	pal    pal
-}
-
-// editorTextField is one text row of the structured editor. Key names the
-// desktop key the row writes — it is the key table's Edited column, so the
-// form, the "kept untouched" line and the renderer all speak one vocabulary —
-// Field is the id EditorSet takes, Label the caption, Hint the placeholder.
-//
-// The two lists below ARE the form; TestEditorFormEditsExactlyTheEditedKeys
-// fails if they ever disagree with desktop.EditedKeys().
-type editorTextField struct{ key, field, label, hint string }
-
-var editorTextFields = []editorTextField{
-	{"Name", "name", "Name", "Firefox (Portable)"},
-	{"Icon", "icon", "Icon", "theme name or an absolute path"},
-	{"Exec", "exec", "Exec", "/path/to/program %u"},
-	{"MimeType", "types", "MimeType", "text/html;x-scheme-handler/https;"},
-	{"Categories", "categories", "Categories", "Network;WebBrowser;"},
-}
-
-// editorBoolField is one checkbox of the same form, same three names.
-type editorBoolField struct{ key, field, label string }
-
-var editorBoolFields = []editorBoolField{
-	{"Terminal", "terminal", "Terminal"},
-	{"NoDisplay", "nodisplay", "NoDisplay"},
-	{"Hidden", "hidden", "Hidden"},
-}
-
-// Layout draws the structured editor.
-func (e *editorDialog) Layout(gtx layout.Context, th *material.Theme, m *Model) layout.Dimensions {
-	ed := m.EditorData()
-	if ed == nil {
-		return layout.Dimensions{}
+// tone is the note's colour, which is the only thing the model's tone decision
+// costs the paint code.
+func (d *entryDialog) tone(t formTone) color.NRGBA {
+	switch t {
+	case toneOK:
+		return d.pal.ok
+	case toneWarn:
+		return d.pal.warn
+	case toneErr:
+		return d.pal.err
+	case toneFaint:
+		return d.pal.faded(0.45)
 	}
-	dialogScrim(gtx, e.pal)
-	if e.cancel.Clicked(gtx) {
-		m.EditorCancel()
-		return layout.Dimensions{}
-	}
-	if e.save.Clicked(gtx) {
-		_ = m.EditorApply()
-		return layout.Dimensions{}
-	}
-	maxW := gtx.Dp(unit.Dp(700))
-	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return card(gtx, th, func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, maxW)
-			var ws []layout.Widget
-			ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-				return layout.UniformInset(unit.Dp(4)).Layout(gtx,
-					material.H6(th, "Edit entry — "+ed.ID).Layout)
-			})
-			ws = append(ws, noteW(th, e.pal.faded(0.25), "Writes "+ed.Source+" ("+ed.Kind+"). Every key the form has no field for is carried over verbatim; system directories are never written."))
-			if len(ed.Kept) > 0 {
-				ws = append(ws, noteW(th, e.pal.faded(0.4), "kept untouched: "+strings.Join(ed.Kept, " ")))
-			}
-			if ed.Warning != "" {
-				ws = append(ws, noteW(th, e.pal.err, ed.Warning))
-			}
-			texts := []*widget.Editor{&e.name, &e.icon, &e.exec, &e.types, &e.cats}
-			shown := []*string{&e.nameShow, &e.iconShow, &e.execShow, &e.typesShow, &e.catsShow}
-			values := []string{ed.Name, ed.Icon, ed.Exec, ed.Mimes, ed.Categories}
-			for i, f := range editorTextFields {
-				if i >= len(texts) || i >= len(values) {
-					break // the tables and the widgets are checked by test, not here
-				}
-				f, ed2, sh, val := f, texts[i], shown[i], values[i]
-				ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-					return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-							layout.Rigid(fixedWidth(gtx.Dp(unit.Dp(100)), captionW(th, f.label))),
-							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-								return framed(th, func(gtx layout.Context) layout.Dimensions {
-									return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-										return syncField(gtx, th, ed2, sh, val, f.hint,
-											func(s string) { m.EditorSet(f.field, s) })
-									})
-								})(gtx)
-							}),
-						)
-					})
-				})
-			}
-			bools := []*widget.Bool{&e.terminal, &e.nodisplay, &e.hidden}
-			for i, f := range editorBoolFields {
-				if i >= len(bools) {
-					break
-				}
-				f, b := f, bools[i]
-				ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-					return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return syncCheck(gtx, th, b, f.label, ed.boolField(f.field), func(on bool) { m.EditorSetBool(f.field, on) })
-					})
-				})
-			}
-			if ed.PlanText != "" {
-				ws = append(ws, func(gtx layout.Context) layout.Dimensions { return monoBlock(gtx, th, e.pal, ed.PlanText) })
-			}
-			if ed.Err != "" {
-				ws = append(ws, noteW(th, e.pal.err, ed.Err))
-			}
-			ws = append(ws, func(gtx layout.Context) layout.Dimensions {
-				return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					files := 0
-					if ed.Plan != nil {
-						files = len(ed.Plan.Writes)
-					}
-					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							b := material.Button(th, &e.cancel, "Cancel")
-							b.TextSize = unit.Sp(12)
-							b.Inset = layout.UniformInset(unit.Dp(10))
-							b.Background = e.pal.fieldPlate()
-							b.Color = th.Palette.Fg
-							return b.Layout(gtx)
-						}),
-						layout.Flexed(1, layout.Spacer{}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							b := material.Button(th, &e.save, "Save — write "+itoa(files)+" file(s)")
-							b.TextSize = unit.Sp(12)
-							b.Inset = layout.UniformInset(unit.Dp(10))
-							if ed.Err != "" {
-								b.Background = e.pal.deadButton()
-								b.Color = e.pal.faded(0.6)
-							}
-							return b.Layout(gtx)
-						}),
-					)
-				})
-			})
-			e.scroll.Axis = layout.Vertical
-			lst := material.List(th, &e.scroll)
-			return layout.UniformInset(unit.Dp(4)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return e.wheel.scroll(gtx, &e.scroll.List, len(ws), m.ScrollSpeed(), func(gtx layout.Context) layout.Dimensions {
-					return lst.LayoutWidgets(gtx, ws...)
-				})
-			})
-		})
-	})
+	return d.pal.faded(0.3)
 }
+
+// -------------------------------------------------------------- remove dialog ---
 
 type removeDialog struct {
 	unset  widget.Bool

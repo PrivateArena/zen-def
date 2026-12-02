@@ -572,7 +572,7 @@ func TestEveryLayerKindSpeaksOneWord(t *testing.T) {
 // already drifted ("this line" vs "these lines") while it was written twice.
 func TestThePlanCheckboxesAreOneSentenceEach(t *testing.T) {
 	// The literal sentences may not be restated in a widget file.
-	for _, file := range []string{"preview.go", "entrydialogs.go", "apps.go", "layout.go", "types.go"} {
+	for _, file := range []string{"preview.go", "entrydialogs.go", "entryform.go", "apps.go", "layout.go", "types.go"} {
 		b, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
@@ -587,8 +587,9 @@ func TestThePlanCheckboxesAreOneSentenceEach(t *testing.T) {
 			}
 		}
 	}
-	// Both dialogs read the model's value.
-	for _, file := range []string{"preview.go", "entrydialogs.go"} {
+	// Both cards read the model's value: the plan preview and the entry form,
+	// which is the same two sentences in two use-cases.
+	for _, file := range []string{"preview.go", "entryform.go"} {
 		b, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)

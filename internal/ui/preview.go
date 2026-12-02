@@ -188,13 +188,10 @@ func (p *preview) buttons(gtx layout.Context, th *material.Theme, m *Model) layo
 }
 
 // warningRow prints one plan warning verbatim, plus the checkbox hint when
-// the plan says this tool could fix it.
+// the plan says this tool could fix it. The sentence is warningText's, which is
+// what lets the entry form print the same words as a note.
 func warningRow(gtx layout.Context, th *material.Theme, p pal, w mimeapps.Warning) layout.Dimensions {
-	txt := w.Msg
-	if w.Fixable {
-		txt += " — an option above can fix this"
-	}
-	l := material.Body2(th, strings.TrimSpace(txt))
+	l := material.Body2(th, warningText(w))
 	l.TextSize = unit.Sp(11)
 	l.Color = p.warn
 	return layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, l.Layout)
