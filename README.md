@@ -56,6 +56,11 @@ produces.
 the behaviour defaults. `config.json.example` is every key at its shipped
 default.
 
+It is read next to the executable first, then from the working directory, then
+from `$XDG_CONFIG_HOME/zen-def/` — so keep it beside the binary you launch
+(`bin/config.json` for `make bin` and `./run.sh`) and the same settings apply
+from any directory. Only the file that was read is written back.
+
 ## Documentation
 
 [`PROJECT_OVERVIEW.md`](PROJECT_OVERVIEW.md) is the single reference: the

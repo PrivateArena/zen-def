@@ -6,13 +6,18 @@
 /*.new
 
 # The app's own save target when it is run from the tree (`go run ./cmd/zen-def`
-# reads ./config.json first). Every demo run dirtied this tracked file; the
-# shipped example of every key is config.json.example, which IS tracked and IS
-# validated by internal/config's example test.
+# reads ./config.json — a `go run` binary lives in a go-build temp, so the
+# executable's directory IS the working directory). Every demo run dirtied this
+# tracked file; the shipped example of every key is config.json.example, which
+# IS tracked and IS validated by internal/config's example test. This checkout's
+# own settings are next to the binary instead (bin/config.json), which the
+# executable-directory rule reads from any cwd.
 /config.json
 
 # Built binaries: `make bin` and ./run.sh both write bin/zen-def. The repo's own
-# copy, not the developer's global ignore.
+# copy, not the developer's global ignore. This also covers bin/config.json, the
+# settings file of the checkout — so `make clean` (which removes bin/) takes
+# your settings with it.
 /bin/
 
 # zen-run's scratch directory (the watcher's own state next to the tree).

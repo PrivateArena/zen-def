@@ -326,7 +326,15 @@ answers nothing is still reported as answering nothing.
 
 The file is looked for in the portable order: next to the executable, then the
 working directory (which is the repository root when you run
-`go run ./cmd/zen-def`), then `$XDG_CONFIG_HOME/zen-def/`. A `portable.dat`
+`go run ./cmd/zen-def`), then `$XDG_CONFIG_HOME/zen-def/`. The first candidate
+is the one that survives a change of directory, which is why this checkout keeps
+its settings at `bin/config.json` rather than at the root: `make bin` and
+`./run.sh` both write `bin/zen-def`, so the file and the binary it belongs to
+stay together, and launching the app from `$HOME` reads exactly what launching
+it from the tree reads. A file at the root is read only by a `go run` — whose
+binary lives in a `go-build` temp, so `binaryDir()` falls back to the working
+directory — and `make clean` removes `bin/` along with the settings in it.
+A `portable.dat`
 next to the executable stops the search there, so a suite on a USB stick never
 leaves settings in `$HOME`. Whichever file was read is the one a change is
 written back to; when there was none, the first writable location gets it.
@@ -383,7 +391,8 @@ assets/icons/hicolor/                     nine rasters + the scalable slot the i
 assets/icons/appicon/                     app-<S>.png and the //go:embed package the bridge and the installers read
 assets/icons/linux/zen-def.desktop        the launcher entry — its FILE NAME is the application id
 assets/icons/macos/Info.plist             CFBundleIconFile = zen-def, for whoever assembles the bundle
-config.json                               this checkout's settings (gitignored: the app's own save target when run from the tree)
+bin/config.json                           this checkout's settings, next to bin/zen-def so every cwd reads it (gitignored with bin/;
+                                          `make clean` deletes it — copy it out first)
 testdata/                                 root-fixture FS, golden .list/.desktop, conf + oracle fixtures
 check-gates.sh                            the two gates, alias-aware + the selftest that checks the checker
 config.json.example                       every settings key, at its shipped default
